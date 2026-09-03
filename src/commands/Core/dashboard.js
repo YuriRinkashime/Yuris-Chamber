@@ -18,11 +18,11 @@ export default {
     .setName('dashboard')
     .setDescription('Owner only — open the bot web dashboard'),
 
-  category: 'admin',
+  category: 'Core',
 
   async execute(interaction) {
     const owners = ownerIds();
-    if (!owners.includes(interaction.user.id)) {
+    if (!owners.length || !owners.includes(interaction.user.id)) {
       return interaction.reply({
         content: '❌ Owner only.',
         flags: MessageFlags.Ephemeral,

@@ -1699,6 +1699,9 @@ app.get(path('/dashboard/ai'), requireAuth, async (req, res) => {
 
     const body = `
       <h1 class="section-title">AI</h1>
+      <div class="banner">
+        <div class="cap">Mind of the Chamber<small>Default model · keys · instructions</small></div>
+      </div>
       ${flash}
 
       <div class="card">

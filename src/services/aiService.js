@@ -8,7 +8,7 @@ const HISTORY_LIMIT = 12;
 /** Built-in models (always seeded; can be disabled via dashboard) */
 export const AI_MODELS = [
   {
-    id: 'cosmosrp-2.1',
+    id: 'cosmosrp-2-1',
     label: 'CosmosRP V2.1 (Vision · Roleplay)',
     provider: 'pawan',
     model: 'cosmosrp',
@@ -89,10 +89,32 @@ export async function reloadAiModels(client) {
       builtin: false,
     }));
 
-  // custom ids override builtins with same id
+  // Normalize ids so cosmosrp-2.1 and cosmosrp-2-1 are the same slot
+  const norm = (id) => String(id || '').toLowerCase().replace(/\./g, '-').trim();
+
   const byId = new Map();
-  for (const m of builtins) byId.set(m.id, m);
-  for (const m of customs) byId.set(m.id, m);
+  for (const m of builtins) {
+    const key = norm(m.id);
+    byId.set(key, { ...m, id: key });
+  }
+  for (const m of customs) {
+    const key = norm(m.id);
+    const prev = byId.get(key) || {};
+    // custom wins; keep key on model; apply toggle if present
+    const enabled =
+      toggles[key] === false || toggles[m.id] === false
+        ? false
+        : m.enabled !== false;
+    byId.set(key, {
+      ...prev,
+      ...m,
+      id: key,
+      builtin: false,
+      enabled,
+      // keep apiKey from custom
+      apiKey: m.apiKey || prev.apiKey || null,
+    });
+  }
   runtimeModels = [...byId.values()];
   return runtimeModels;
 }
@@ -184,7 +206,7 @@ export async function getCustomModels(client) {
 }
 
 export async function setModelEnabled(client, modelId, enabled) {
-  const id = String(modelId || '').trim();
+  const id = String(modelId || '').trim().toLowerCase().replace(/\./g, '-');
   if (!id) return;
   const custom = await getCustomModels(client);
   const idx = custom.findIndex((m) => m.id === id);
@@ -246,7 +268,7 @@ export async function upsertCustomModel(client, partial) {
 }
 
 export async function deleteCustomModel(client, modelId) {
-  const id = String(modelId || '').trim();
+  const id = String(modelId || '').trim().toLowerCase().replace(/\./g, '-');
   const custom = (await getCustomModels(client)).filter((m) => m.id !== id);
   await client.db.set(CUSTOM_KEY, custom);
   await reloadAiModels(client);
@@ -784,7 +806,7 @@ export async function generateReply(opts) {
   const imageUrls = catalog.vision ? opts.imageUrls || [] : [];
   const apiKey = resolveModelApiKey(catalog);
   const baseUrl = (
-    catalog.baseUrl ||
+    (catalog.baseUrl && String(catalog.baseUrl).trim()) ||
     defaultBaseUrlForProvider(p) ||
     'https://api.openai.com/v1'
   ).replace(/\/$/, '');
