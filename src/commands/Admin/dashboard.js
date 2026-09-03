@@ -30,11 +30,12 @@ export default {
     }
 
     const base =
+      process.env.DASHBOARD_PUBLIC_URL ||
       process.env.DASHBOARD_URL ||
       process.env.PANEL_URL ||
       process.env.WEB_URL ||
       'https://yurischamber.apps.bot-hosting.cloud';
-    const url = base.replace(/\/$/, '') + '/panel/login';
+    const url = String(base).replace(/\/$/, '') + '/panel/login';
 
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder()
@@ -44,10 +45,7 @@ export default {
     );
 
     return interaction.reply({
-      content:
-        `🛠 **Yuri's Chamber Dashboard**\n` +
-        `Login with your dashboard username/password.\n` +
-        `\`${url}\``,
+      content: `🛠 **Yuri's Chamber Dashboard**\n\`${url}\``,
       components: [row],
       flags: MessageFlags.Ephemeral,
     });

@@ -180,7 +180,6 @@ function layout(title, body, active = '', opts = {}) {
   const allNav = [
     ['dashboard', 'Overview', '◆', path('/dashboard')],
     ['ai', 'AI', '✦', path('/dashboard/ai')],
-    ['ai-models', 'AI Models', '◈', path('/dashboard/ai-models')],
     ['commands', 'Commands', '▣', path('/dashboard/commands')],
     ['dms', 'DMs', '✉', path('/dashboard/dms')],
     ['polls', 'Polls', '📊', path('/dashboard/polls')],
@@ -1596,58 +1595,183 @@ app.get(path('/dashboard'), requireAuth, async (req, res) => {
 
 
 app.get(path('/dashboard/ai'), requireAuth, async (req, res) => {
-  if (denyGuildAdmin(req, res)) return;
-  const guildId = getSessionGuildId(req) || DEFAULT_GUILD_ID;
-  const { getAiConfig, listAiModels } = await import('./services/aiService.js');
-  const config = await getAiConfig(discordClient, guildId);
-  const models = listAiModels();
-  const options = models
-    .map(
-      (m) =>
-        `<option value="${escapeHtml(m.id)}" ${
-          config.modelId === m.id ? 'selected' : ''
-        }>${escapeHtml(m.label)}${m.vision ? ' · Vision' : ' · Text'}${m.free ? ' · Free' : ''}</option>`,
-    )
-    .join('');
-  const saved = req.query.saved ? '<p class="ok">Saved.</p>' : '';
-  const err = req.query.err ? '<p class="err">Save failed.</p>' : '';
-  res.send(
-    layout(
-      'AI',
-      `<h1>AI</h1>
-      <div class="banner"><div class="cap">Mind of Yuri<small>Persona · default model · chamber brain</small></div></div>
-      ${saved}${err}
+  if (typeof denyGuildAdmin === 'function' && denyGuildAdmin(req, res)) return;
+  if (req.dashRole === 'guild_admin') {
+    return res.status(403).send((typeof layoutFor === 'function' ? layoutFor : layout)(req, 'Forbidden', '<p class="err">Owner only.</p>', ''));
+  }
+  try {
+    let mod;
+    try { mod = await import('./services/aiService.js'); }
+    catch (_) { mod = await import('../services/aiService.js'); }
+    await mod.reloadAiModels(discordClient).catch(() => null);
+
+    const guildId = (typeof getSessionGuildId === 'function' ? getSessionGuildId(req) : null) || process.env.GUILD_ID || '';
+    const config = await mod.getAiConfig(discordClient, guildId);
+    const all = mod.getRuntimeModels({ includeDisabled: true });
+    const defaultId = config.modelId || '';
+
+    const flash = req.query.ok
+      ? `<p class="ok">${escapeHtml(String(req.query.ok))}</p>`
+      : req.query.saved
+        ? `<p class="ok">Saved.</p>`
+        : req.query.err
+          ? `<p class="err">${escapeHtml(String(req.query.err === '1' ? 'Save failed' : req.query.err))}</p>`
+          : '';
+
+    const defaultLabel = (all.find((x) => x.id === defaultId) || {}).label || defaultId || 'not set';
+
+    const modelOptions = all
+      .filter((m) => m.enabled !== false)
+      .map(
+        (m) =>
+          `<option value="${escapeHtml(m.id)}"${m.id === defaultId ? ' selected' : ''}>${escapeHtml(m.label)}</option>`,
+      )
+      .join('');
+
+    const cards = all
+      .map((m) => {
+        const on = m.enabled !== false;
+        const isDef = m.id === defaultId;
+        const maint = !!m.maintenance;
+        const hasKey = !!(m.apiKey && String(m.apiKey).length);
+        return `<div class="card" style="margin-bottom:12px">
+          <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center">
+            <div>
+              <strong style="font-size:16px">${escapeHtml(m.label)}</strong>
+              ${isDef ? ' <span class="badge" style="background:#ff4655">DEFAULT</span>' : ''}
+              ${!on ? ' <span class="badge badge-off">OFF</span>' : ''}
+              ${maint ? ' <span class="badge" style="background:#f59e0b;color:#000">MAINT</span>' : ''}
+              <div class="muted" style="font-size:12px;margin-top:4px">
+                <code>${escapeHtml(m.id)}</code> · ${escapeHtml(m.provider)} · key ${hasKey ? '✅' : '❌'}
+              </div>
+              ${m.note ? `<div class="muted" style="margin-top:4px">${escapeHtml(m.note)}</div>` : ''}
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <form method="post" action="${path('/dashboard/ai-models/default')}">
+                <input type="hidden" name="id" value="${escapeHtml(m.id)}"/>
+                <input type="hidden" name="guildId" value="${escapeHtml(guildId)}"/>
+                <button class="btn secondary" type="submit" ${isDef ? 'disabled' : ''}>Make default</button>
+              </form>
+              <form method="post" action="${path('/dashboard/ai-models/toggle')}">
+                <input type="hidden" name="id" value="${escapeHtml(m.id)}"/>
+                <input type="hidden" name="enabled" value="${on ? '0' : '1'}"/>
+                <button class="btn secondary" type="submit">${on ? 'Disable' : 'Enable'}</button>
+              </form>
+              ${
+                m.builtin
+                  ? ''
+                  : `<form method="post" action="${path('/dashboard/ai-models/delete')}" onsubmit="return confirm('Delete?')">
+                <input type="hidden" name="id" value="${escapeHtml(m.id)}"/>
+                <button class="btn-danger" type="submit">Delete</button>
+              </form>`
+              }
+            </div>
+          </div>
+          <details style="margin-top:10px">
+            <summary style="cursor:pointer;color:#ff6b78">Edit / paste API key</summary>
+            <form method="post" action="${path('/dashboard/ai-models/save')}" style="margin-top:10px;display:grid;gap:8px">
+              <input type="hidden" name="id" value="${escapeHtml(m.id)}"/>
+              <label>Name</label>
+              <input type="text" name="label" value="${escapeHtml(m.label)}" required/>
+              <label>Description</label>
+              <input type="text" name="note" value="${escapeHtml(m.note || '')}"/>
+              <label>Provider</label>
+              <select name="provider">
+                ${['pawan','openrouter','naga','openai','gemini','custom'].map((p) => `<option value="${p}"${m.provider===p?' selected':''}>${p}</option>`).join('')}
+              </select>
+              <label>Model string</label>
+              <input type="text" name="model" value="${escapeHtml(m.model)}" required/>
+              <label>Base URL (only for custom)</label>
+              <input type="text" name="baseUrl" value="${escapeHtml(m.baseUrl || '')}" placeholder="https://api.example.com/v1"/>
+              <label>API key (leave blank to keep current)</label>
+              <input type="password" name="apiKey" placeholder="${hasKey ? '•••• saved in DB' : 'paste key here'}" autocomplete="new-password"/>
+              <label>Custom instructions (empty = use default below)</label>
+              <textarea name="systemInstructions" rows="3">${escapeHtml(m.systemInstructions || '')}</textarea>
+              <label><input type="checkbox" name="vision" value="1"${m.vision?' checked':''}/> Vision</label>
+              <label><input type="checkbox" name="maintenance" value="1"${maint?' checked':''}/> Maintenance</label>
+              <label><input type="checkbox" name="enabled" value="1"${on?' checked':''}/> Enabled</label>
+              <button class="btn" type="submit">Save model</button>
+            </form>
+          </details>
+        </div>`;
+      })
+      .join('');
+
+    const body = `
+      <h1 class="section-title">AI</h1>
+      ${flash}
+
       <div class="card">
-        <form id="ai-form" method="POST" action="${path('/dashboard/ai')}">
-          <label class="row" style="gap:10px;align-items:center">
-            <input type="checkbox" name="enabled" value="1" ${config.enabled ? 'checked' : ''}/>
-            <span>AI enabled</span>
-          </label>
-          <label style="margin-top:12px">Default model (server)</label>
-          <select name="modelId" style="width:100%;padding:10px;border-radius:8px;background:rgba(0,0,0,.35);color:var(--text);border:1px solid var(--line)">
-            ${options}
-          </select>
-          <p class="muted">Everyone uses this unless they run <code>/aimodel</code>. Chat history is shared across models.</p>
-          <label style="margin-top:12px">System instructions</label>
-          <textarea name="systemInstructions" rows="16">${escapeHtml(config.systemInstructions || '')}</textarea>
-          <label style="margin-top:12px">Max reply length</label>
+        <h2>Server settings</h2>
+        <p class="muted" style="margin-bottom:12px">
+          <strong>Default model now:</strong> ${escapeHtml(defaultLabel)}
+          (<code>${escapeHtml(defaultId || '—')}</code>)<br/>
+          Members see this in <code>/aimodel</code>. They can pick another model for themselves.
+        </p>
+        <form method="POST" action="${path('/dashboard/ai')}" style="display:grid;gap:10px">
+          <label><input type="checkbox" name="enabled" value="1" ${config.enabled ? 'checked' : ''}/> AI enabled on this server</label>
+          <label>Default model</label>
+          <select name="modelId">${modelOptions}</select>
+          <label>Default system instructions (all models unless a model has its own)</label>
+          <textarea name="systemInstructions" rows="10">${escapeHtml(config.systemInstructions || '')}</textarea>
+          <label>Max reply length</label>
           <input type="number" name="maxReplyLength" value="${escapeHtml(String(config.maxReplyLength || 1800))}" min="200" max="4000"/>
-          <button class="btn" type="submit" style="margin-top:14px">Save</button>
+          <button class="btn" type="submit">Save server settings</button>
         </form>
       </div>
+
       <div class="card" style="margin-top:14px">
-        <h2>Models in this bot</h2>
-        <ul class="muted" style="line-height:1.7;margin:8px 0 0 18px">
-          <li><strong>CosmosRP V2.1</strong> — vision + roleplay (Pawan). Best for pics/gifs + RP tone.</li>
-          <li><strong>Gemma 4 26B Free</strong> — OpenRouter multimodal. Needs <code>OPENROUTER_API_KEY</code>.</li>
-          <li><strong>Llama 3.3 70B</strong> — Naga free, text only. Needs <code>NAGA_API_KEY</code>.</li>
-        </ul>
-        <p class="muted" style="margin-top:12px"><strong>Discord:</strong> <code>/aimodel</code> switches per user (sticky). History stays the same.</p>
-        <p class="muted"><strong>@bot / reply</strong> and <code>/prompt</code> use the active model. Vision models get photo/GIF context.</p>
-      </div>`,
-      'ai',
-    ),
-  );
+        <h2>Your models (${all.length})</h2>
+        <p class="muted">Paste API keys here (saved in MongoDB). Enable only models that work. Set CosmosRP as default while Naga is down.</p>
+        ${cards || '<p class="muted">No models loaded.</p>'}
+      </div>
+
+      <div class="card" style="margin-top:14px">
+        <h2>Add a model</h2>
+        <p class="muted" style="margin-bottom:10px">
+          <strong>Simple providers:</strong> pawan / openrouter / naga / openai / gemini — only need model string + API key.<br/>
+          <strong>Custom:</strong> any OpenAI-compatible API — also fill <em>Base URL</em> (example <code>https://api.example.com/v1</code>).
+        </p>
+        <form method="post" action="${path('/dashboard/ai-models/save')}" style="display:grid;gap:8px">
+          <label>ID (unique, no spaces)</label>
+          <input type="text" name="id" required placeholder="my-model" maxlength="64"/>
+          <label>Display name</label>
+          <input type="text" name="label" required placeholder="My Model" maxlength="80"/>
+          <label>Description</label>
+          <input type="text" name="note" placeholder="Shown in /aimodel"/>
+          <label>Provider</label>
+          <select name="provider">
+            <option value="pawan">pawan (CosmosRP)</option>
+            <option value="openrouter">openrouter</option>
+            <option value="naga">naga</option>
+            <option value="openai">openai</option>
+            <option value="gemini">gemini</option>
+            <option value="custom">custom (needs Base URL)</option>
+          </select>
+          <label>Model string (exact API model id)</label>
+          <input type="text" name="model" required placeholder="cosmosrp"/>
+          <label>Base URL (custom only)</label>
+          <input type="text" name="baseUrl" placeholder="https://api.example.com/v1"/>
+          <label>API key</label>
+          <input type="password" name="apiKey" placeholder="paste key" autocomplete="new-password"/>
+          <label>Custom instructions (optional)</label>
+          <textarea name="systemInstructions" rows="2" placeholder="Leave empty to use default above"></textarea>
+          <label><input type="checkbox" name="vision" value="1"/> Vision</label>
+          <button class="btn" type="submit">Add model</button>
+        </form>
+      </div>
+    `;
+
+    const layoutFn = typeof layoutFor === 'function' ? layoutFor : layout;
+    // layoutFor(req, title, body, active) vs layout(title, body)
+    try {
+      res.send(layoutFor(req, 'AI', body, 'ai'));
+    } catch (_) {
+      res.send(layout('AI', body));
+    }
+  } catch (e) {
+    res.status(500).send('AI page error: ' + (e.message || e));
+  }
 });
 
 app.post(path('/dashboard/ai'), requireAuth, async (req, res, next) => { if (denyGuildAdmin(req, res)) return; return next(); }, async (req, res) => {
@@ -4038,160 +4162,14 @@ app.post(path('/dashboard/giveaways/create'), requireAuth, express.urlencoded({ 
 
 
 // ——— AI Models manager (owner) ———
-app.get(path('/dashboard/ai-models'), requireAuth, async (req, res) => {
-  if (req.dashRole === 'guild_admin') {
-    return res.status(403).send(layoutFor(req, 'Forbidden', '<p class="err">Owner only.</p>', ''));
-  }
-  try {
-    let mod;
-    try { mod = await import('./services/aiService.js'); }
-    catch (_) { mod = await import('../services/aiService.js'); }
-    await mod.reloadAiModels(discordClient);
-    const all = mod.getRuntimeModels({ includeDisabled: true });
-    const guildId = getSessionGuildId(req) || process.env.GUILD_ID || '';
-    let serverCfg = {};
-    try { serverCfg = await mod.getAiConfig(discordClient, guildId); } catch (_) {}
-    const defaultId = serverCfg.modelId || '';
-
-    const flash = req.query.ok
-      ? `<p class="ok">${escapeHtml(String(req.query.ok))}</p>`
-      : req.query.err
-        ? `<p class="err">${escapeHtml(String(req.query.err))}</p>`
-        : '';
-
-    const cards = all
-      .map((m) => {
-        const on = m.enabled !== false;
-        const isDef = m.id === defaultId;
-        const maint = !!m.maintenance;
-        const hasKey = !!(m.apiKey && String(m.apiKey).length);
-        return `<div class="card" style="margin-bottom:10px">
-          <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:flex-start">
-            <div style="flex:1;min-width:200px">
-              <div style="font-family:var(--display);font-weight:700;font-size:16px">
-                ${escapeHtml(m.label)}
-                ${isDef ? '<span class="badge" style="margin-left:6px;background:#ff4655">SERVER DEFAULT</span>' : ''}
-                ${m.builtin ? '<span class="badge" style="margin-left:6px">BUILTIN</span>' : '<span class="badge" style="margin-left:6px">CUSTOM</span>'}
-                ${!on ? '<span class="badge badge-off" style="margin-left:6px">OFF</span>' : ''}
-                ${maint ? '<span class="badge" style="margin-left:6px;background:#f59e0b;color:#000">MAINTENANCE</span>' : ''}
-              </div>
-              <div class="muted" style="font-size:12px;margin-top:4px">
-                id: <code>${escapeHtml(m.id)}</code> ·
-                provider: <code>${escapeHtml(m.provider)}</code> ·
-                model: <code>${escapeHtml(m.model)}</code>
-                ${m.vision ? ' · 👁' : ''}
-                · key: ${hasKey ? '✅ saved in DB' : '⚠ none'}
-              </div>
-              <div class="muted" style="margin-top:6px">${escapeHtml(m.note || '')}</div>
-            </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap">
-              <form method="post" action="${path('/dashboard/ai-models/default')}">
-                <input type="hidden" name="id" value="${escapeHtml(m.id)}"/>
-                <input type="hidden" name="guildId" value="${escapeHtml(guildId)}"/>
-                <button class="btn ${isDef ? 'secondary' : ''}" type="submit" ${isDef ? 'disabled' : ''}>${isDef ? 'Default' : 'Set default'}</button>
-              </form>
-              <form method="post" action="${path('/dashboard/ai-models/toggle')}">
-                <input type="hidden" name="id" value="${escapeHtml(m.id)}"/>
-                <input type="hidden" name="enabled" value="${on ? '0' : '1'}"/>
-                <button class="btn ${on ? 'secondary' : ''}" type="submit">${on ? 'Disable' : 'Enable'}</button>
-              </form>
-              ${
-                m.builtin
-                  ? ''
-                  : `<form method="post" action="${path('/dashboard/ai-models/delete')}" onsubmit="return confirm('Delete this model?')">
-                <input type="hidden" name="id" value="${escapeHtml(m.id)}"/>
-                <button class="btn-danger" type="submit">Delete</button>
-              </form>`
-              }
-            </div>
-          </div>
-          <details style="margin-top:10px">
-            <summary style="cursor:pointer;color:#ff6b78">Edit model</summary>
-            <form method="post" action="${path('/dashboard/ai-models/save')}" style="margin-top:10px;display:grid;gap:8px">
-              <input type="hidden" name="id" value="${escapeHtml(m.id)}"/>
-              <input type="hidden" name="builtin" value="${m.builtin ? '1' : '0'}"/>
-              <label>Display name</label>
-              <input type="text" name="label" value="${escapeHtml(m.label)}" maxlength="80" required/>
-              <label>Description (shown in /aimodel)</label>
-              <input type="text" name="note" value="${escapeHtml(m.note || '')}" maxlength="300"/>
-              <label>Provider</label>
-              <select name="provider">
-                ${['pawan','openrouter','naga','openai','gemini','custom'].map((p) => `<option value="${p}"${m.provider===p?' selected':''}>${p}</option>`).join('')}
-              </select>
-              <label>Model string (API id)</label>
-              <input type="text" name="model" value="${escapeHtml(m.model)}" required/>
-              <label>Base URL (optional / custom)</label>
-              <input type="text" name="baseUrl" value="${escapeHtml(m.baseUrl || '')}" placeholder="https://api.example.com/v1"/>
-              <label>API key (stored in MongoDB — leave blank to keep current)</label>
-              <input type="password" name="apiKey" value="" placeholder="${hasKey ? '•••••••• (saved)' : 'Paste API key'}" autocomplete="new-password"/>
-              <label>Custom system instructions (leave empty = use server default instructions)</label>
-              <textarea name="systemInstructions" rows="4" placeholder="Optional per-model personality...">${escapeHtml(m.systemInstructions || '')}</textarea>
-              <label><input type="checkbox" name="vision" value="1"${m.vision?' checked':''}/> Vision / images</label>
-              <label><input type="checkbox" name="maintenance" value="1"${maint?' checked':''}/> Maintenance (users cannot select; shows maintenance message)</label>
-              <label><input type="checkbox" name="enabled" value="1"${on?' checked':''}/> Enabled</label>
-              <button class="btn" type="submit">Save changes</button>
-            </form>
-          </details>
-        </div>`;
-      })
-      .join('');
-
-    res.send(
-      layoutFor(
-        req,
-        'AI Models',
-        `<h1 class="section-title">AI Models</h1>
-        ${flash}
-        <div class="banner"><div class="cap">Server default<small>${escapeHtml(defaultId || 'not set')}</small></div>
-          <p class="muted" style="margin:8px 0 0">Discord <code>/aimodel</code> shows the server default. Keys are stored in MongoDB (you can clear env keys after saving them here). No auto-fallback — fix models here when a provider is down.</p>
-        </div>
-
-        <div class="card">
-          <h2>Add model</h2>
-          <form method="post" action="${path('/dashboard/ai-models/save')}" style="display:grid;gap:8px">
-            <label>ID (slug, unique)</label>
-            <input type="text" name="id" required placeholder="my-cool-model" pattern="[A-Za-z0-9_\\-]+" maxlength="64"/>
-            <label>Display name</label>
-            <input type="text" name="label" required maxlength="80" placeholder="My Cool Model"/>
-            <label>Description</label>
-            <input type="text" name="note" maxlength="300" placeholder="Shown in Discord /aimodel"/>
-            <label>Provider</label>
-            <select name="provider">
-              <option value="pawan">pawan (CosmosRP)</option>
-              <option value="openrouter">openrouter</option>
-              <option value="naga">naga</option>
-              <option value="openai">openai</option>
-              <option value="gemini">gemini</option>
-              <option value="custom">custom (OpenAI-compatible)</option>
-            </select>
-            <label>Model string</label>
-            <input type="text" name="model" required placeholder="cosmosrp / google/... / llama-..."/>
-            <label>Base URL (optional)</label>
-            <input type="text" name="baseUrl" placeholder="Leave blank for provider default"/>
-            <label>API key (saved in database)</label>
-            <input type="password" name="apiKey" placeholder="sk-... or pk-..." autocomplete="new-password"/>
-            <label>Custom instructions (optional)</label>
-            <textarea name="systemInstructions" rows="3" placeholder="Empty = use default AI instructions from AI page"></textarea>
-            <label><input type="checkbox" name="vision" value="1"/> Vision</label>
-            <label><input type="checkbox" name="maintenance" value="1"/> Start in maintenance</label>
-            <button class="btn" type="submit">Add model</button>
-          </form>
-        </div>
-
-        <h2 style="margin-top:18px">All models (${all.length})</h2>
-        ${cards || '<p class="muted">No models</p>'}`,
-        'ai-models',
-      ),
-    );
-  } catch (e) {
-    res.status(500).send('AI models page error: ' + (e.message || e));
-  }
+app.get(path('/dashboard/ai-models'), requireAuth, (req, res) => {
+  res.redirect(path('/dashboard/ai'));
 });
 
 app.post(path('/dashboard/ai-models/save'), requireAuth, express.urlencoded({ extended: true }), async (req, res) => {
   try {
     if (req.dashRole === 'guild_admin') {
-      return res.redirect(path('/dashboard/ai-models') + '?err=' + encodeURIComponent('Owner only'));
+      return res.redirect(path('/dashboard/ai') + '?err=' + encodeURIComponent('Owner only'));
     }
     const mod = await import('./services/aiService.js').catch(() => import('../services/aiService.js'));
     const isBuiltin = req.body.builtin === '1';
@@ -4213,58 +4191,58 @@ app.post(path('/dashboard/ai-models/save'), requireAuth, express.urlencoded({ ex
     if (req.body.enabled !== undefined) {
       await mod.setModelEnabled(discordClient, req.body.id, req.body.enabled === '1' || req.body.enabled === 'on');
     }
-    return res.redirect(path('/dashboard/ai-models') + '?ok=' + encodeURIComponent('Saved — Discord /aimodel updates immediately'));
+    return res.redirect(path('/dashboard/ai') + '?ok=' + encodeURIComponent('Saved — Discord /aimodel updates immediately'));
   } catch (e) {
-    return res.redirect(path('/dashboard/ai-models') + '?err=' + encodeURIComponent(e.message || 'Save failed'));
+    return res.redirect(path('/dashboard/ai') + '?err=' + encodeURIComponent(e.message || 'Save failed'));
   }
 });
 
 app.post(path('/dashboard/ai-models/default'), requireAuth, express.urlencoded({ extended: true }), async (req, res) => {
   try {
     if (req.dashRole === 'guild_admin') {
-      return res.redirect(path('/dashboard/ai-models') + '?err=Owner%20only');
+      return res.redirect(path('/dashboard/ai') + '?err=Owner%20only');
     }
     const mod = await import('./services/aiService.js').catch(() => import('../services/aiService.js'));
     const id = String(req.body.id || '').trim();
     const guildId = String(req.body.guildId || getSessionGuildId(req) || process.env.GUILD_ID || '').trim();
     const catalog = mod.findAiModel(id);
     if (!catalog) {
-      return res.redirect(path('/dashboard/ai-models') + '?err=' + encodeURIComponent('Model not found'));
+      return res.redirect(path('/dashboard/ai') + '?err=' + encodeURIComponent('Model not found'));
     }
     await mod.saveAiConfig(discordClient, guildId, {
       modelId: catalog.id,
       model: catalog.model,
       provider: catalog.provider,
     });
-    return res.redirect(path('/dashboard/ai-models') + '?ok=' + encodeURIComponent('Server default → ' + catalog.label));
+    return res.redirect(path('/dashboard/ai') + '?ok=' + encodeURIComponent('Server default → ' + catalog.label));
   } catch (e) {
-    return res.redirect(path('/dashboard/ai-models') + '?err=' + encodeURIComponent(e.message || 'Failed'));
+    return res.redirect(path('/dashboard/ai') + '?err=' + encodeURIComponent(e.message || 'Failed'));
   }
 });
 
 app.post(path('/dashboard/ai-models/toggle'), requireAuth, express.urlencoded({ extended: true }), async (req, res) => {
   try {
     if (req.dashRole === 'guild_admin') {
-      return res.redirect(path('/dashboard/ai-models') + '?err=Owner%20only');
+      return res.redirect(path('/dashboard/ai') + '?err=Owner%20only');
     }
     const mod = await import('./services/aiService.js').catch(() => import('../services/aiService.js'));
     await mod.setModelEnabled(discordClient, req.body.id, req.body.enabled === '1');
-    return res.redirect(path('/dashboard/ai-models') + '?ok=' + encodeURIComponent('Updated'));
+    return res.redirect(path('/dashboard/ai') + '?ok=' + encodeURIComponent('Updated'));
   } catch (e) {
-    return res.redirect(path('/dashboard/ai-models') + '?err=' + encodeURIComponent(e.message || 'Toggle failed'));
+    return res.redirect(path('/dashboard/ai') + '?err=' + encodeURIComponent(e.message || 'Toggle failed'));
   }
 });
 
 app.post(path('/dashboard/ai-models/delete'), requireAuth, express.urlencoded({ extended: true }), async (req, res) => {
   try {
     if (req.dashRole === 'guild_admin') {
-      return res.redirect(path('/dashboard/ai-models') + '?err=Owner%20only');
+      return res.redirect(path('/dashboard/ai') + '?err=Owner%20only');
     }
     const mod = await import('./services/aiService.js').catch(() => import('../services/aiService.js'));
     await mod.deleteCustomModel(discordClient, req.body.id);
-    return res.redirect(path('/dashboard/ai-models') + '?ok=' + encodeURIComponent('Deleted'));
+    return res.redirect(path('/dashboard/ai') + '?ok=' + encodeURIComponent('Deleted'));
   } catch (e) {
-    return res.redirect(path('/dashboard/ai-models') + '?err=' + encodeURIComponent(e.message || 'Delete failed'));
+    return res.redirect(path('/dashboard/ai') + '?err=' + encodeURIComponent(e.message || 'Delete failed'));
   }
 });
 
