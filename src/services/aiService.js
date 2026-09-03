@@ -723,6 +723,47 @@ async function generateOpenAICompatible({
   return text;
 }
 
+
+/** User-facing AI error message (Discord) */
+export function formatAiUserError(err) {
+  const raw = String(err?.message || err || 'Unknown error');
+  const msg = raw.slice(0, 300);
+
+  if (/maintenance/i.test(msg)) {
+    return `⚠ **Model under maintenance.**\n${msg}\n\nTry \`/aimodel\` and pick another model.`;
+  }
+  if (/disabled/i.test(msg)) {
+    return `⚠ **Model disabled.**\nTry \`/aimodel\` and switch model.`;
+  }
+  if (/rate.?limit|429/i.test(msg)) {
+    return (
+      `⚠ **Model failed to reply.**\n${msg}\n\n` +
+      `Wait a bit, then try again — or \`/aimodel\` to switch model.`
+    );
+  }
+  if (/503|502|unavailable|upstream/i.test(msg)) {
+    return (
+      `⚠ **Model failed to reply.**\n${msg}\n\n` +
+      `Provider is down. Use \`/aimodel\` to switch (e.g. CosmosRP).`
+    );
+  }
+  if (/api key|not set|missing|401|invalid key/i.test(msg)) {
+    return (
+      `⚠ **Model failed to reply.**\nAPI key missing or invalid for this model.\n\n` +
+      `Owner: add the key in **Dashboard → AI Models**. Or \`/aimodel\` to switch.`
+    );
+  }
+  if (/No AI model configured/i.test(msg)) {
+    return `⚠ **No AI model configured.** Ask the owner to set one in the dashboard.`;
+  }
+
+  return (
+    `⚠ **Model failed to reply.**\n${msg}\n\n` +
+    `Try \`/aimodel\` and switch model, then try again.`
+  );
+}
+
+
 export async function generateReply(opts) {
   const catalog =
     findAiModel(opts.modelId) ||
