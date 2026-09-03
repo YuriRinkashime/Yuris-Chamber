@@ -92,6 +92,14 @@ class YurisChamber extends Client {
         : 'Connected';
       startupLog(
         `ONLINE ✅ | ${this.commands.size} commands loaded | Database: ${databaseMode}`
+
+        try {
+          const { reloadAiModels } = await import('./services/aiService.js');
+          await reloadAiModels(this);
+          this.logger?.info?.('AI models catalog loaded');
+        } catch (e) {
+          console.warn('AI models reload skipped:', e?.message || e);
+        }
       );
       
       this.setupCronJobs();

@@ -5,17 +5,18 @@ const DEFAULT_INSTRUCTIONS =
 
 const HISTORY_LIMIT = 12;
 
-/** Catalog of selectable models (dashboard default + /aimodel) */
+/** Built-in models (always seeded; can be disabled via dashboard) */
 export const AI_MODELS = [
   {
     id: 'cosmosrp-2.1',
     label: 'CosmosRP V2.1 (Vision · Roleplay)',
     provider: 'pawan',
-    model: 'pkrd/cosmosrp-2.1',  // official model id from pawan.krd
-    baseUrl: 'https://api.pawan.krd/v1',
+    model: 'cosmosrp',
     vision: true,
     free: true,
-    note: 'Pawan.Krd — https://api.pawan.krd/v1 + key from pawan.krd/keys',
+    note: 'Pawan.Krd — vision + RP optimized',
+    builtin: true,
+    enabled: true,
   },
   {
     id: 'gemma-4-26b-free',
@@ -25,6 +26,8 @@ export const AI_MODELS = [
     vision: true,
     free: true,
     note: 'OpenRouter free tier — multimodal',
+    builtin: true,
+    enabled: true,
   },
   {
     id: 'naga-llama-free',
@@ -34,35 +37,226 @@ export const AI_MODELS = [
     vision: false,
     free: true,
     note: 'Naga — text only, solid general chat',
+    builtin: true,
+    enabled: true,
   },
 ];
 
-export function listAiModels() {
-  return AI_MODELS.map(({ id, label, vision, free, note, provider }) => ({
-    id,
-    label,
-    vision,
-    free,
-    note,
-    provider,
+const CUSTOM_KEY = 'bot:ai:custom_models';
+const TOGGLE_KEY = 'bot:ai:model_toggles';
+
+/** Runtime catalog (builtins + custom). Refreshed from Mongo. */
+let runtimeModels = AI_MODELS.map((m) => ({ ...m }));
+
+export async function reloadAiModels(client) {
+  let custom = [];
+  let toggles = {};
+  try {
+    if (client?.db?.get) {
+      custom = (await client.db.get(CUSTOM_KEY, [])) || [];
+      toggles = (await client.db.get(TOGGLE_KEY, {})) || {};
+    }
+  } catch (e) {
+    logger.warn('reloadAiModels:', e?.message || e);
+  }
+  if (!Array.isArray(custom)) custom = [];
+  if (!toggles || typeof toggles !== 'object') toggles = {};
+
+  const builtins = AI_MODELS.map((m) => ({
+    ...m,
+    builtin: true,
+    enabled: toggles[m.id] === false ? false : true,
   }));
+
+  const customs = custom
+    .filter((m) => m && m.id && m.model && m.provider)
+    .map((m) => ({
+      id: String(m.id).slice(0, 64),
+      label: String(m.label || m.id).slice(0, 80),
+      note: String(m.note || m.description || '').slice(0, 300),
+      provider: String(m.provider || 'openai').toLowerCase().slice(0, 32),
+      model: String(m.model).slice(0, 120),
+      baseUrl: m.baseUrl ? String(m.baseUrl).slice(0, 200) : null,
+      apiKeyEnv: m.apiKeyEnv ? String(m.apiKeyEnv).slice(0, 64) : null,
+      apiKey: m.apiKey ? String(m.apiKey) : null,
+      systemInstructions: m.systemInstructions
+        ? String(m.systemInstructions).slice(0, 8000)
+        : null,
+      maintenance: !!m.maintenance,
+      vision: !!m.vision,
+      free: m.free !== false,
+      enabled: m.enabled !== false,
+      builtin: false,
+    }));
+
+  // custom ids override builtins with same id
+  const byId = new Map();
+  for (const m of builtins) byId.set(m.id, m);
+  for (const m of customs) byId.set(m.id, m);
+  runtimeModels = [...byId.values()];
+  return runtimeModels;
+}
+
+export function getRuntimeModels({ includeDisabled = false } = {}) {
+  if (includeDisabled) return runtimeModels.map((m) => ({ ...m }));
+  return runtimeModels.filter((m) => m.enabled !== false).map((m) => ({ ...m }));
+}
+
+export function listAiModels() {
+  return getRuntimeModels({ includeDisabled: false }).map(
+    ({ id, label, vision, free, note, provider, enabled, builtin }) => ({
+      id,
+      label,
+      vision,
+      free,
+      note,
+      provider,
+      enabled,
+      builtin,
+    }),
+  );
 }
 
 export function findAiModel(idOrName) {
   if (!idOrName) return null;
   const q = String(idOrName).trim().toLowerCase();
+  const all = runtimeModels;
   return (
-    AI_MODELS.find((m) => m.id.toLowerCase() === q) ||
-    AI_MODELS.find((m) => m.model.toLowerCase() === q) ||
-    AI_MODELS.find((m) => m.label.toLowerCase().includes(q)) ||
+    all.find((m) => m.id.toLowerCase() === q) ||
+    all.find((m) => m.model.toLowerCase() === q) ||
+    all.find((m) => m.label.toLowerCase().includes(q)) ||
     null
   );
 }
 
+
+/** API key: DB model.apiKey first, then optional env fallback (migration) */
+export function resolveModelApiKey(catalog) {
+  if (!catalog) return null;
+  if (catalog.apiKey && String(catalog.apiKey).trim()) return String(catalog.apiKey).trim();
+  if (catalog.apiKeyEnv && process.env[catalog.apiKeyEnv]) return process.env[catalog.apiKeyEnv];
+  const p = String(catalog.provider || '').toLowerCase();
+  if (p === 'pawan' || p === 'cosmosrp')
+    return process.env.PAWAN_API_KEY || process.env.COSMOSRP_API_KEY || null;
+  if (p === 'openrouter') return process.env.OPENROUTER_API_KEY || null;
+  if (p === 'naga') return process.env.NAGA_API_KEY || process.env.OPENAI_API_KEY || null;
+  if (p === 'openai') return process.env.OPENAI_API_KEY || null;
+  if (p === 'gemini') return process.env.GEMINI_API_KEY || null;
+  return process.env.OPENAI_API_KEY || null;
+}
+
+export function defaultBaseUrlForProvider(provider) {
+  const p = String(provider || '').toLowerCase();
+  if (p === 'pawan' || p === 'cosmosrp')
+    return process.env.PAWAN_BASE_URL || 'https://api.pawan.krd/cosmosrp/v1';
+  if (p === 'openrouter') return 'https://openrouter.ai/api/v1';
+  if (p === 'naga') return 'https://api.naga.ac/v1';
+  if (p === 'openai') return 'https://api.openai.com/v1';
+  return null;
+}
+
+
+export async function saveCustomModels(client, models) {
+  const list = (Array.isArray(models) ? models : []).map((m) => ({
+    id: String(m.id).trim().slice(0, 64),
+    label: String(m.label || m.id).trim().slice(0, 80),
+    note: String(m.note || m.description || '').trim().slice(0, 300),
+    provider: String(m.provider || 'openai').toLowerCase().slice(0, 32),
+    model: String(m.model).trim().slice(0, 120),
+    baseUrl: m.baseUrl ? String(m.baseUrl).trim().slice(0, 200) : null,
+    apiKeyEnv: m.apiKeyEnv ? String(m.apiKeyEnv).trim().slice(0, 64) : null,
+    vision: !!m.vision,
+    free: m.free !== false,
+    enabled: m.enabled !== false,
+    builtin: false,
+  }));
+  await client.db.set(CUSTOM_KEY, list);
+  await reloadAiModels(client);
+  return list;
+}
+
+export async function getCustomModels(client) {
+  try {
+    return (await client.db.get(CUSTOM_KEY, [])) || [];
+  } catch (_) {
+    return [];
+  }
+}
+
+export async function setModelEnabled(client, modelId, enabled) {
+  const id = String(modelId || '').trim();
+  if (!id) return;
+  const custom = await getCustomModels(client);
+  const idx = custom.findIndex((m) => m.id === id);
+  if (idx >= 0) {
+    custom[idx].enabled = !!enabled;
+    await client.db.set(CUSTOM_KEY, custom);
+  } else {
+    // builtin toggle
+    const toggles = (await client.db.get(TOGGLE_KEY, {})) || {};
+    toggles[id] = !!enabled;
+    await client.db.set(TOGGLE_KEY, toggles);
+  }
+  await reloadAiModels(client);
+}
+
+export async function upsertCustomModel(client, partial) {
+  const custom = await getCustomModels(client);
+  const id = String(partial.id || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '-')
+    .slice(0, 64);
+  if (!id || !partial.model || !partial.provider) {
+    throw new Error('id, model, and provider are required');
+  }
+  const entry = {
+    id,
+    label: String(partial.label || id).slice(0, 80),
+    note: String(partial.note || partial.description || '').slice(0, 300),
+    provider: String(partial.provider).toLowerCase().slice(0, 32),
+    model: String(partial.model).slice(0, 120),
+    baseUrl: partial.baseUrl ? String(partial.baseUrl).slice(0, 200) : null,
+    apiKeyEnv: partial.apiKeyEnv ? String(partial.apiKeyEnv).slice(0, 64) : null,
+    vision: !!partial.vision,
+    free: partial.free !== false,
+    enabled: partial.enabled !== false,
+    maintenance: !!partial.maintenance,
+    systemInstructions: partial.systemInstructions
+      ? String(partial.systemInstructions).slice(0, 8000)
+      : partial.systemInstructions === ''
+        ? null
+        : undefined,
+  };
+  // Keep existing apiKey if new one blank
+  const i = custom.findIndex((m) => m.id === id);
+  if (partial.apiKey != null && String(partial.apiKey).trim() !== '') {
+    entry.apiKey = String(partial.apiKey).trim();
+  } else if (i >= 0 && custom[i].apiKey) {
+    entry.apiKey = custom[i].apiKey;
+  }
+  if (entry.systemInstructions === undefined && i >= 0) {
+    entry.systemInstructions = custom[i].systemInstructions || null;
+  }
+  if (i >= 0) custom[i] = { ...custom[i], ...entry };
+  else custom.push(entry);
+  await client.db.set(CUSTOM_KEY, custom);
+  await reloadAiModels(client);
+  return entry;
+}
+
+export async function deleteCustomModel(client, modelId) {
+  const id = String(modelId || '').trim();
+  const custom = (await getCustomModels(client)).filter((m) => m.id !== id);
+  await client.db.set(CUSTOM_KEY, custom);
+  await reloadAiModels(client);
+}
+
+
 function defaultModelId() {
   const fromEnv = process.env.AI_DEFAULT_MODEL_ID;
   if (fromEnv && findAiModel(fromEnv)) return fromEnv;
-  return 'cosmosrp-2.1';
+  return 'cosmosrp-2.1'; // prefer working RP when free providers die
 }
 
 
@@ -78,17 +272,14 @@ function defaultModel() {
 export async function getAiConfig(client, guildId) {
   const key = `guild:${guildId}:ai`;
   const data = (await client.db?.get(key, null)) || null;
-  let catalog =
-    findAiModel(data?.modelId) ||
-    findAiModel(data?.model) ||
-    findAiModel(defaultModelId());
-  if (!catalog) catalog = AI_MODELS[0];
+  const modelId = data?.modelId || defaultModelId();
+  const catalog = findAiModel(modelId) || findAiModel(data?.model) || findAiModel(defaultModelId());
   return {
     enabled: data?.enabled ?? process.env.AI_ENABLED === 'true',
     systemInstructions: data?.systemInstructions || DEFAULT_INSTRUCTIONS,
-    modelId: catalog.id,
-    model: catalog.model,
-    provider: catalog.provider,
+    modelId: catalog?.id || modelId,
+    model: catalog?.model || data?.model || defaultModel(),
+    provider: catalog?.provider || provider(),
     maxReplyLength: data?.maxReplyLength || 1800,
   };
 }
@@ -122,6 +313,21 @@ export async function saveUserAiHistory(client, guildId, userId, messages) {
   return trimmed;
 }
 
+export async function clearUserAiData(client, guildId, userId) {
+  // Remove chat history + prefs when member leaves (saves storage)
+  try {
+    if (typeof client.db.delete === 'function') {
+      await client.db.delete(historyKey(guildId, userId));
+      await client.db.delete(prefsKey(guildId, userId));
+    } else {
+      await client.db.set(historyKey(guildId, userId), { messages: [], updatedAt: Date.now() });
+      await client.db.set(prefsKey(guildId, userId), { language: null, customStyle: null, modelId: null });
+    }
+  } catch (e) {
+    logger.warn('clearUserAiData:', e?.message || e);
+  }
+}
+
 export async function clearUserAiHistory(client, guildId, userId) {
   if (typeof client.db.delete === 'function') {
     await client.db.delete(historyKey(guildId, userId));
@@ -149,16 +355,17 @@ export async function getUserAiPrefs(client, guildId, userId) {
 /** Resolve which catalog model a user should use (user override → server default) */
 export async function resolveUserModel(client, guildId, userId) {
   const prefs = await getUserAiPrefs(client, guildId, userId);
-  // User override wins and is never written to server config
-  if (prefs?.modelId) {
-    const userModel = findAiModel(prefs.modelId);
-    if (userModel) return userModel;
-  }
   const guild = await getAiConfig(client, guildId);
+  const pickEnabled = (id) => {
+    const m = findAiModel(id);
+    return m && m.enabled !== false ? m : null;
+  };
   const chosen =
-    findAiModel(guild.modelId) ||
-    findAiModel(guild.model) ||
-    findAiModel(defaultModelId()) ||
+    pickEnabled(prefs.modelId) ||
+    pickEnabled(guild.modelId) ||
+    pickEnabled(guild.model) ||
+    pickEnabled(defaultModelId()) ||
+    getRuntimeModels()[0] ||
     AI_MODELS[0];
   return chosen;
 }
@@ -505,16 +712,9 @@ async function generateOpenAICompatible({
         label,
       });
     }
-    if (res.status === 429) throw new Error(`${label} is rate-limited. Wait a bit, then try again.`);
-    if (res.status === 401 || res.status === 403)
-      throw new Error(
-        `${label} API key is missing/invalid. Check Env keys, or use /aimodel to switch model.`,
-      );
-    if (res.status === 404)
-      throw new Error(
-        `${label} endpoint/model not found (404). Fix PAWAN_BASE_URL / model, or /aimodel to switch.`,
-      );
-    throw new Error(`${label} request failed (${res.status}). Try /aimodel to change model.`);
+    if (res.status === 429) throw new Error(`${label} rate-limited. Wait a bit.`);
+    if (res.status === 401) throw new Error(`${label} key invalid.`);
+    throw new Error(`${label} request failed (${res.status})`);
   }
 
   const json = JSON.parse(raw);
@@ -524,81 +724,40 @@ async function generateOpenAICompatible({
 }
 
 export async function generateReply(opts) {
-  const imageUrls = opts.imageUrls || [];
-  // opts.modelId or opts.model → catalog entry; falls back to env provider
   const catalog =
     findAiModel(opts.modelId) ||
     findAiModel(opts.model) ||
-    null;
-  const p = (opts.provider || catalog?.provider || provider()).toLowerCase();
-  const modelName = catalog?.model || opts.model || defaultModel();
+    findAiModel(defaultModelId()) ||
+    getRuntimeModels()[0];
 
-  if (p === 'pawan' || p === 'cosmosrp') {
-    const key = process.env.PAWAN_API_KEY || process.env.COSMOSRP_API_KEY || '';
-    if (!key) {
-      throw new Error(
-        'CosmosRP needs PAWAN_API_KEY from https://pawan.krd/keys (or Discord /key). Add it in Env, restart, or /aimodel to Gemma/Llama.',
-      );
-    }
-    // Official docs: BASE https://api.pawan.krd/v1  MODEL pkrd/cosmosrp-2.1
-    const base =
-      process.env.PAWAN_BASE_URL ||
-      catalog?.baseUrl ||
-      'https://api.pawan.krd/v1';
-    return generateOpenAICompatible({
-      ...opts,
-      model: modelName || 'pkrd/cosmosrp-2.1',
-      imageUrls: catalog?.vision === false ? [] : imageUrls,
-      apiKey: key,
-      baseUrl: String(base).replace(/\/+$/, ''),
-      label: 'CosmosRP',
-    });
+  if (!catalog) throw new Error('No AI model configured');
+  if (catalog.enabled === false) throw new Error(`Model "${catalog.label}" is disabled.`);
+  if (catalog.maintenance) {
+    throw new Error(
+      `Model "${catalog.label}" is under maintenance. Try /aimodel and pick another, or wait.`,
+    );
   }
 
-  if (p === 'openrouter') {
-    const key = process.env.OPENROUTER_API_KEY;
-    if (!key) throw new Error('OPENROUTER_API_KEY is not set (needed for OpenRouter models)');
-    return generateOpenAICompatible({
-      ...opts,
-      model: modelName,
-      imageUrls: catalog?.vision === false ? [] : imageUrls,
-      apiKey: key,
-      baseUrl: 'https://openrouter.ai/api/v1',
-      label: 'OpenRouter',
-      extraHeaders: {
-        'HTTP-Referer': process.env.OPENROUTER_SITE_URL || 'https://yuris-chamber.local',
-        'X-Title': process.env.OPENROUTER_SITE_NAME || "Yuri's Chamber",
-      },
-    });
-  }
+  const p = (opts.provider || catalog.provider || provider()).toLowerCase();
+  const modelName = opts.model || catalog.model;
+  const imageUrls = catalog.vision ? opts.imageUrls || [] : [];
+  const apiKey = resolveModelApiKey(catalog);
+  const baseUrl = (
+    catalog.baseUrl ||
+    defaultBaseUrlForProvider(p) ||
+    'https://api.openai.com/v1'
+  ).replace(/\/$/, '');
 
-  if (p === 'naga') {
-    return generateOpenAICompatible({
-      ...opts,
-      model: modelName,
-      imageUrls: catalog?.vision === false ? [] : imageUrls,
-      apiKey: process.env.NAGA_API_KEY || process.env.OPENAI_API_KEY,
-      baseUrl: 'https://api.naga.ac/v1',
-      label: 'Naga',
-    });
-  }
-
-  if (p === 'openai') {
-    return generateOpenAICompatible({
-      ...opts,
-      model: modelName,
-      imageUrls,
-      apiKey: process.env.OPENAI_API_KEY,
-      baseUrl: 'https://api.openai.com/v1',
-      label: 'OpenAI',
-    });
+  // Per-model instructions override default when set
+  let systemInstructions = opts.systemInstructions;
+  if (catalog.systemInstructions && String(catalog.systemInstructions).trim()) {
+    systemInstructions = String(catalog.systemInstructions).trim();
   }
 
   if (p === 'gemini') {
-    const key = process.env.GEMINI_API_KEY;
-    if (!key) throw new Error('GEMINI_API_KEY is not set');
+    if (!apiKey) throw new Error('Gemini API key not set for this model (add key in dashboard).');
     const model = modelName || 'gemini-2.0-flash';
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
     const userParts = [{ text: opts.userMessage }];
     if (imageUrls.length) {
       userParts[0].text +=
@@ -607,7 +766,7 @@ export async function generateReply(opts) {
         '\nDescribe / react to the image if you can.';
     }
     const body = {
-      system_instruction: { parts: [{ text: opts.systemInstructions }] },
+      system_instruction: { parts: [{ text: systemInstructions }] },
       contents: [...(opts.history || []), { role: 'user', parts: userParts }],
       generationConfig: { maxOutputTokens: 512, temperature: 0.7 },
     };
@@ -618,7 +777,7 @@ export async function generateReply(opts) {
     });
     const errText = await res.text();
     if (!res.ok) {
-      logger.error('Gemini error:', errText);
+      logger.error('Gemini error:', errText.slice(0, 500));
       throw new Error(`Gemini failed (${res.status})`);
     }
     const json = JSON.parse(errText);
@@ -628,34 +787,30 @@ export async function generateReply(opts) {
     ).trim();
   }
 
-  throw new Error(`Unknown AI provider: ${p}`);
-}
-
-
-/** User-facing AI failure text (Discord) */
-export function formatAiUserError(err) {
-  const raw = String(err?.message || err || 'unknown error');
-  const lower = raw.toLowerCase();
-  if (
-    lower.includes('failed') ||
-    lower.includes('404') ||
-    lower.includes('401') ||
-    lower.includes('403') ||
-    lower.includes('429') ||
-    lower.includes('rate') ||
-    lower.includes('key') ||
-    lower.includes('empty response') ||
-    lower.includes('not set') ||
-    lower.includes('disabled')
-  ) {
-    return (
-      `⚠️ **Model failed to reply.**\n` +
-      `${raw.slice(0, 180)}\n\n` +
-      `Try **\`/aimodel\`** and switch to another model (Gemma / Llama / CosmosRP), then try again.`
+  // All other providers: OpenAI-compatible
+  if (!apiKey) {
+    throw new Error(
+      `API key missing for "${catalog.label}". Add the key in Dashboard → AI Models.`,
     );
   }
-  return (
-    `⚠️ **Model failed to reply.** Try **\`/aimodel\`** to change model.\n` +
-    `_(${raw.slice(0, 120)})_`
-  );
+
+  const extraHeaders = {};
+  if (p === 'openrouter') {
+    extraHeaders['HTTP-Referer'] =
+      process.env.OPENROUTER_SITE_URL || 'https://yuris-chamber.local';
+    extraHeaders['X-Title'] = process.env.OPENROUTER_SITE_NAME || "Yuri's Chamber";
+  }
+
+  return generateOpenAICompatible({
+    systemInstructions,
+    userMessage: opts.userMessage,
+    model: modelName || (p === 'pawan' || p === 'cosmosrp' ? 'cosmosrp' : modelName),
+    history: opts.history,
+    imageUrls,
+    apiKey,
+    baseUrl,
+    label: catalog.label || p,
+    extraHeaders,
+  });
 }
+

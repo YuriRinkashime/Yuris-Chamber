@@ -1,22 +1,9 @@
 import { Events, EmbedBuilder, PermissionFlagsBits } from 'discord.js';
+import { getColor, botConfig } from '../config/bot.js';
 import { getWelcomeConfig } from '../utils/database.js';
 import { formatWelcomeMessage } from '../utils/welcome.js';
 import { logger } from '../utils/logger.js';
-
-function chunkMessage(text, max = 2000) {
-  const s = String(text || '');
-  if (s.length <= max) return [s];
-  const parts = [];
-  let rest = s;
-  while (rest.length > max) {
-    let cut = rest.lastIndexOf('\n', max);
-    if (cut < max * 0.5) cut = max;
-    parts.push(rest.slice(0, cut));
-    rest = rest.slice(cut).replace(/^\n+/, '');
-  }
-  if (rest) parts.push(rest);
-  return parts;
-}
+import { clearUserAiData } from '../services/aiService.js';
 
 export default {
   name: Events.GuildMemberRemove,
@@ -27,10 +14,16 @@ export default {
       const { guild, user } = member;
       if (!guild || !user) return;
 
+      // Wipe AI history/prefs for this member (only existed if they used AI)
+      try {
+        await clearUserAiData(member.client, guild.id, user.id);
+      } catch (_) {}
+
+
       const welcomeConfig = await getWelcomeConfig(member.client, guild.id).catch(() => null);
       if (!welcomeConfig?.goodbyeEnabled) return;
 
-      const goodbyeChannelId = welcomeConfig.goodbyeChannelId;
+      const goodbyeChannelId = welcomeConfig?.goodbyeChannelId;
       if (!goodbyeChannelId) return;
 
       let channel = guild.channels.cache.get(goodbyeChannelId);
@@ -47,45 +40,38 @@ export default {
       const goodbyeMessage = formatWelcomeMessage(
         welcomeConfig.leaveMessage ||
           welcomeConfig.leaveEmbed?.description ||
-          '{user.tag} has left the server.',
+          botConfig.welcome?.defaultGoodbyeMessage ||
+          '{user} has left the server.',
         formatData,
       );
 
-      const style = String(welcomeConfig.goodbyeStyle || 'embed').toLowerCase();
-      const useEmbed =
-        (style === 'embed' || style === 'card') &&
-        permissions.has(PermissionFlagsBits.EmbedLinks);
+      const embedTitle = formatWelcomeMessage(
+        welcomeConfig.leaveEmbed?.title || '👋 Goodbye',
+        formatData,
+      );
+      const embedFooter = welcomeConfig.leaveEmbed?.footer
+        ? formatWelcomeMessage(welcomeConfig.leaveEmbed.footer, formatData)
+        : `Goodbye from ${guild.name}!`;
 
-      if (useEmbed) {
-        const embedTitle = formatWelcomeMessage(
-          welcomeConfig.leaveEmbed?.title || 'Goodbye',
-          formatData,
-        );
-        const embedFooter = welcomeConfig.leaveEmbed?.footer
-          ? formatWelcomeMessage(welcomeConfig.leaveEmbed.footer, formatData)
-          : `Goodbye from ${guild.name}`;
-
+      if (permissions.has(PermissionFlagsBits.EmbedLinks)) {
         const embed = new EmbedBuilder()
-          .setTitle(embedTitle.slice(0, 256))
-          .setDescription(goodbyeMessage.slice(0, 4096))
-          .setColor(welcomeConfig.leaveEmbed?.color || 0xed4245)
-          .setThumbnail(user.displayAvatarURL({ size: 256 }))
+          .setTitle(embedTitle)
+          .setDescription(goodbyeMessage)
+          .setColor(welcomeConfig.leaveEmbed?.color || getColor('error') || 0xed4245)
+          .setThumbnail(user.displayAvatarURL())
           .addFields(
-            { name: 'User', value: `${user.tag || user.username}`, inline: true },
+            { name: 'User', value: `${user.tag}`, inline: true },
             { name: 'Member Count', value: String(guild.memberCount), inline: true },
           )
           .setTimestamp()
-          .setFooter({ text: embedFooter.slice(0, 2048) });
+          .setFooter({ text: embedFooter });
 
         await channel.send({ embeds: [embed] });
       } else {
-        for (const chunk of chunkMessage(goodbyeMessage, 2000)) {
-          await channel.send({ content: chunk });
-        }
+        await channel.send({ content: goodbyeMessage });
       }
-      logger.info(`Goodbye (${style}) sent for ${user.tag} in #${channel.name}`);
     } catch (error) {
-      logger.error('guildMemberRemove goodbye:', error?.message || error);
+      logger.error('Error in guildMemberRemove:', error);
     }
   },
 };

@@ -180,12 +180,14 @@ function layout(title, body, active = '', opts = {}) {
   const allNav = [
     ['dashboard', 'Overview', '◆', path('/dashboard')],
     ['ai', 'AI', '✦', path('/dashboard/ai')],
+    ['ai-models', 'AI Models', '◈', path('/dashboard/ai-models')],
     ['commands', 'Commands', '▣', path('/dashboard/commands')],
     ['dms', 'DMs', '✉', path('/dashboard/dms')],
     ['polls', 'Polls', '📊', path('/dashboard/polls')],
     ['giveaways', 'Giveaways', '🎁', path('/dashboard/giveaways')],
     ['welcome', 'Welcome', '👋', path('/dashboard/welcome')],
     ['messages', 'Messages', '✎', path('/dashboard/messages')],
+    ['nicknames', 'Nicknames', '🏷', path('/dashboard/nicknames')],
     ['maintenance', 'Maintenance', '⚙', path('/dashboard/maintenance')],
   ];
   const guildAdminAllowed = new Set(['dashboard', 'commands', 'welcome', 'polls', 'giveaways']);
@@ -912,6 +914,266 @@ body.nav-open .nav-backdrop{display:block !important}
 }
 @media (min-width:1201px){
   .nav-toggle{display:none !important}
+}
+
+
+/* ═══════════════════════════════════════════
+   VALORANT / CHAMBER THEME — full UI revamp
+   (does not remove features)
+   ═══════════════════════════════════════════ */
+:root{
+  --val:#ff4655;
+  --val-bright:#ff6b78;
+  --val-dim:rgba(255,70,85,.14);
+  --val-glow:rgba(255,70,85,.45);
+  --bg0:#0c0f14;
+  --bg1:#12161e;
+  --bg2:#181d28;
+  --panel:rgba(18,22,30,.92);
+  --panel2:rgba(24,29,40,.95);
+  --line:rgba(255,70,85,.22);
+  --line2:rgba(255,255,255,.08);
+  --text:#f4f6fa;
+  --muted:#9aa3b5;
+  --display:'Rajdhani',system-ui,sans-serif;
+  --font:system-ui,-apple-system,sans-serif;
+  --glow:rgba(255,70,85,.35);
+}
+
+html,body{
+  background-color:#0c0f14 !important;
+  background-image:
+    radial-gradient(ellipse 90% 55% at 50% -15%, rgba(255,70,85,.22), transparent 58%),
+    radial-gradient(ellipse 50% 40% at 100% 0%, rgba(255,70,85,.08), transparent 50%),
+    radial-gradient(ellipse 45% 35% at 0% 100%, rgba(80,100,140,.08), transparent 55%),
+    linear-gradient(165deg, #0e1219 0%, #0c0f14 40%, #10151c 100%) !important;
+  background-attachment:fixed !important;
+  color:var(--text) !important;
+  min-height:100%;
+}
+body::before{
+  content:'' !important;
+  display:block !important;
+  position:fixed !important;
+  inset:0 !important;
+  pointer-events:none !important;
+  z-index:0 !important;
+  opacity:.4 !important;
+  background-image:
+    linear-gradient(115deg, transparent 0%, transparent 40%, rgba(255,70,85,.03) 50%, transparent 60%),
+    repeating-linear-gradient(
+      -12deg,
+      transparent,
+      transparent 80px,
+      rgba(255,70,85,.015) 80px,
+      rgba(255,70,85,.015) 81px
+    ) !important;
+  mask-image:radial-gradient(ellipse 80% 70% at 50% 40%, #000 20%, transparent 75%) !important;
+}
+body::after{
+  content:'' !important;
+  display:block !important;
+  position:fixed !important;
+  inset:0 !important;
+  pointer-events:none !important;
+  z-index:0 !important;
+  background:
+    radial-gradient(circle at 15% 20%, rgba(255,70,85,.06), transparent 25%),
+    radial-gradient(circle at 85% 75%, rgba(255,70,85,.05), transparent 30%) !important;
+  opacity:1 !important;
+}
+
+.shell, .shell-main, .login-screen{
+  position:relative;
+  z-index:1;
+}
+
+/* Top bar — glass + red edge */
+.top{
+  background:linear-gradient(180deg, rgba(16,20,28,.96), rgba(10,12,16,.9)) !important;
+  border-bottom:1px solid rgba(255,70,85,.35) !important;
+  box-shadow:
+    0 1px 0 rgba(255,70,85,.15),
+    0 12px 40px rgba(0,0,0,.5) !important;
+}
+.top::after{
+  content:'';
+  position:absolute; left:0; right:0; bottom:0; height:2px;
+  background:linear-gradient(90deg, transparent, #ff4655 20%, #ff4655 80%, transparent);
+  opacity:.7; pointer-events:none;
+}
+
+/* Cards — angled panel look */
+.card{
+  background:
+    linear-gradient(145deg, rgba(28,34,46,.95) 0%, rgba(16,20,28,.92) 100%) !important;
+  border:1px solid rgba(255,70,85,.28) !important;
+  box-shadow:
+    0 0 0 1px rgba(0,0,0,.4),
+    0 16px 48px rgba(0,0,0,.45),
+    inset 0 1px 0 rgba(255,255,255,.04) !important;
+  position:relative;
+}
+.card::before{
+  content:'';
+  position:absolute; top:0; left:0; width:4px; height:100%;
+  background:linear-gradient(180deg, #ff4655, transparent 70%);
+  opacity:.55; border-radius:1px 0 0 1px;
+  pointer-events:none;
+}
+
+/* Banner strips */
+.banner{
+  background:
+    linear-gradient(105deg, rgba(255,70,85,.2) 0%, rgba(18,22,30,.95) 45%, rgba(18,22,30,.9) 100%) !important;
+  border:1px solid rgba(255,70,85,.35) !important;
+  box-shadow:0 8px 32px rgba(255,70,85,.08) !important;
+}
+
+/* Typography accents */
+h1, .section-title{
+  color:#fff !important;
+  text-shadow:0 0 40px rgba(255,70,85,.15);
+}
+h2{
+  color:#ff6b78 !important;
+  letter-spacing:.14em !important;
+}
+.muted{color:#9aa3b5 !important}
+.ok{color:#5ddea0 !important}
+.err{color:#ff6b78 !important}
+
+/* Stats tiles */
+.stat, .intel-tile, .stat-grid > div{
+  background:rgba(8,10,14,.55) !important;
+  border:1px solid rgba(255,70,85,.2) !important;
+  box-shadow:inset 0 0 20px rgba(255,70,85,.03);
+}
+.stat .v, .intel-tile .v{
+  color:#ff4655 !important;
+  text-shadow:0 0 20px rgba(255,70,85,.35);
+}
+
+/* Buttons */
+.btn{
+  background:#ff4655 !important;
+  color:#fff !important;
+  border:none !important;
+  box-shadow:0 4px 20px rgba(255,70,85,.35) !important;
+  font-family:var(--display) !important;
+  letter-spacing:.08em !important;
+  text-transform:uppercase !important;
+  transition:transform .12s, box-shadow .12s !important;
+}
+.btn:hover{
+  filter:brightness(1.08);
+  box-shadow:0 6px 28px rgba(255,70,85,.5) !important;
+  transform:translateY(-1px);
+}
+.btn.secondary, .btn-danger{
+  background:transparent !important;
+  color:#ff8a94 !important;
+  border:1px solid rgba(255,70,85,.45) !important;
+  box-shadow:none !important;
+}
+.btn.secondary:hover, .btn-danger:hover{
+  background:rgba(255,70,85,.12) !important;
+  color:#fff !important;
+}
+
+/* Nav links */
+.nav-link.active{
+  background:#ff4655 !important;
+  box-shadow:0 0 20px rgba(255,70,85,.4) !important;
+}
+.nav-link:hover{
+  background:rgba(255,70,85,.12) !important;
+  color:#fff !important;
+}
+.top #mainNav, .top .nav{
+  background:rgba(0,0,0,.4) !important;
+  border:1px solid rgba(255,70,85,.25) !important;
+}
+
+/* Forms */
+input[type=text], input[type=password], input[type=number], textarea, select{
+  background:rgba(6,8,12,.75) !important;
+  border:1px solid rgba(255,70,85,.35) !important;
+  color:#f4f6fa !important;
+}
+input:focus, textarea:focus, select:focus{
+  border-color:#ff4655 !important;
+  box-shadow:0 0 0 2px rgba(255,70,85,.2) !important;
+}
+
+/* Toggles */
+.vtoggle.on{
+  background:#ff4655 !important;
+  color:#fff !important;
+  box-shadow:0 0 18px rgba(255,70,85,.4) !important;
+}
+.vtoggle.off{
+  background:rgba(255,255,255,.05) !important;
+  border:1px solid rgba(255,255,255,.12) !important;
+  color:#9aa3b2 !important;
+}
+
+/* Command rows */
+.cmd-row{
+  background:rgba(0,0,0,.25) !important;
+  border:1px solid rgba(255,255,255,.06) !important;
+}
+.cmd-row.on{border-left:3px solid #ff4655 !important}
+.cmd-row.off{border-left:3px solid #4b5563 !important}
+
+/* Login */
+.login-card, .login-screen .login-card{
+  background:
+    linear-gradient(160deg, rgba(30,36,48,.98), rgba(14,18,26,.96)) !important;
+  border:1px solid rgba(255,70,85,.4) !important;
+  box-shadow:
+    0 0 60px rgba(255,70,85,.12),
+    0 24px 60px rgba(0,0,0,.55) !important;
+}
+.login-screen{
+  background:transparent !important;
+}
+
+/* Badges */
+.badge.on, .badge-on{
+  background:rgba(255,70,85,.15) !important;
+  color:#ff8a94 !important;
+  border-color:rgba(255,70,85,.4) !important;
+}
+.badge.off, .badge-off{
+  background:rgba(75,85,99,.3) !important;
+  color:#9aa3b2 !important;
+  border-color:rgba(75,85,99,.5) !important;
+}
+
+/* Credits / footer */
+.credits, .footer-note{
+  border-top:1px solid rgba(255,70,85,.15);
+  color:var(--muted);
+}
+.credits a{color:#ff6b78 !important}
+
+/* Scrollbar */
+*{scrollbar-color:rgba(255,70,85,.55) rgba(0,0,0,.35)}
+*::-webkit-scrollbar-thumb{background:rgba(255,70,85,.55) !important}
+*::-webkit-scrollbar-track{background:rgba(0,0,0,.35) !important}
+
+/* Tables */
+table th{color:#ff6b78 !important; border-bottom:1px solid rgba(255,70,85,.2)}
+table td{border-bottom:1px solid rgba(255,255,255,.04)}
+
+/* Mobile menu panel */
+@media (max-width:1200px){
+  .top #mainNav, .top .nav{
+    background:rgba(14,18,26,.98) !important;
+    border:1px solid rgba(255,70,85,.4) !important;
+    box-shadow:0 24px 60px rgba(0,0,0,.7), 0 0 40px rgba(255,70,85,.1) !important;
+  }
 }
 
 </style>
@@ -1731,6 +1993,40 @@ app.get(path('/dashboard/giveaways'), requireAuth, async (req, res) => {
     layout(
       'Giveaways',
       `<h1>Giveaways</h1>
+      <div class="card">
+        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between">
+          <h2 style="margin:0">Create</h2>
+          <button type="button" class="btn" id="toggleGwCreate" onclick="var p=document.getElementById('gwCreatePanel');var on=p.style.display==='none';p.style.display=on?'block':'none';this.textContent=on?'Close create':'＋ Create giveaway'">＋ Create giveaway</button>
+        </div>
+        <div id="gwCreatePanel" style="display:none;margin-top:14px">
+          <form method="post" action="${path('/dashboard/giveaways/create')}">
+            <input type="hidden" name="guildId" value="${escapeHtml(getSessionGuildId(req) || '')}"/>
+            <label>Channel (#name or ID)</label>
+            <input type="text" name="channel" required placeholder="#giveaways or channel ID" style="width:100%;margin-bottom:8px"/>
+            <label>Title</label>
+            <input type="text" name="title" maxlength="200" required placeholder="Giveaway title" style="width:100%;margin-bottom:8px"/>
+            <label>Prize</label>
+            <input type="text" name="prize" maxlength="200" required style="width:100%;margin-bottom:8px"/>
+            <label>Description (optional)</label>
+            <textarea name="description" rows="3" maxlength="1000" style="width:100%;margin-bottom:8px"></textarea>
+            <label>Duration</label>
+            <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:8px">
+              <div><label style="font-size:10px">Days</label><input type="number" name="days" min="0" max="30" value="0" style="width:100%"/></div>
+              <div><label style="font-size:10px">Hours</label><input type="number" name="hours" min="0" max="23" value="1" style="width:100%"/></div>
+              <div><label style="font-size:10px">Minutes</label><input type="number" name="minutes" min="0" max="59" value="0" style="width:100%"/></div>
+              <div><label style="font-size:10px">Seconds</label><input type="number" name="seconds" min="0" max="59" value="0" style="width:100%"/></div>
+            </div>
+            <label>Winners</label>
+            <input type="number" name="winners" value="1" min="1" max="20" style="width:100%;margin-bottom:8px"/>
+            <label>Min level (optional)</label>
+            <input type="number" name="minLevel" min="0" max="1000" placeholder="none" style="width:100%;margin-bottom:8px"/>
+            <label>Style</label>
+            <select name="displayStyle"><option value="embed">Card (embed)</option><option value="text">Text only</option><option value="both">Text + card</option></select>
+            <div style="margin-top:12px"><button class="btn" type="submit">Create giveaway</button></div>
+          </form>
+        </div>
+      </div>
+
       <div class="banner"><div class="cap">Giveaway chamber<small>Server-rendered · auto-refresh every 8s</small></div></div>
       <div id="gw-root">${cards}</div>
       <script>
@@ -1923,6 +2219,40 @@ app.get(path('/dashboard/polls'), requireAuth, async (req, res) => {
     layout(
       'Polls',
       `<h1>Polls</h1>
+      <div class="card">
+        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between">
+          <h2 style="margin:0">Polls</h2>
+          <button type="button" class="btn" id="togglePollCreate" onclick="var p=document.getElementById('pollCreatePanel');var on=p.style.display==='none';p.style.display=on?'block':'none';this.textContent=on?'Close create':'＋ Create poll'">＋ Create poll</button>
+        </div>
+        <div id="pollCreatePanel" style="display:none;margin-top:14px">
+          <form method="post" action="${path('/dashboard/polls/create')}">
+            <input type="hidden" name="guildId" value="${escapeHtml(getSessionGuildId(req) || '')}"/>
+            <label>Channel (#name or ID)</label>
+            <input type="text" name="channel" required placeholder="#polls or channel ID" style="width:100%;margin-bottom:8px"/>
+            <label>Title</label>
+            <input type="text" name="title" maxlength="200" required placeholder="Poll title" style="width:100%;margin-bottom:8px"/>
+            <label>Description (optional)</label>
+            <textarea name="description" rows="3" maxlength="1000" placeholder="Extra details shown under the title" style="width:100%;margin-bottom:8px"></textarea>
+            <label>Options (one per line, min 2)</label>
+            <textarea name="options" id="pollOptsBox" rows="5" required placeholder="Option A&#10;Option B" style="width:100%;margin-bottom:6px"></textarea>
+            <button type="button" class="btn secondary" style="margin-bottom:10px" onclick="var t=document.getElementById('pollOptsBox');t.value+=(t.value && !t.value.endsWith('\\n') ? '\\n' : '') + 'New option';">+ Add option</button>
+            <label>Duration</label>
+            <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:8px">
+              <div><label style="font-size:10px">Days</label><input type="number" name="days" min="0" max="30" value="0" style="width:100%"/></div>
+              <div><label style="font-size:10px">Hours</label><input type="number" name="hours" min="0" max="23" value="0" style="width:100%"/></div>
+              <div><label style="font-size:10px">Minutes</label><input type="number" name="minutes" min="0" max="59" value="60" style="width:100%"/></div>
+              <div><label style="font-size:10px">Seconds</label><input type="number" name="seconds" min="0" max="59" value="0" style="width:100%"/></div>
+            </div>
+            <label>Live vote counts</label>
+            <select name="showCounts"><option value="0">Hidden until end</option><option value="1">Show live counts</option></select>
+            <label>Style</label>
+            <select name="displayStyle"><option value="embed">Card (embed)</option><option value="text">Text only</option><option value="both">Text + card</option></select>
+            <label>On tie</label>
+            <select name="tieBreak"><option value="keep">Announce as tie</option><option value="random">Random winner among tied (50/50)</option></select>
+            <div style="margin-top:12px"><button class="btn" type="submit">Create poll</button></div>
+          </form>
+        </div>
+      </div>
       <div class="banner"><div class="cap">Poll chamber<small>Checks Discord on load · deleted messages drop here</small></div></div>
       <div class="row" style="margin-bottom:14px;flex-wrap:wrap">
         <a class="btn ${tab === 'active' ? '' : 'secondary'}" href="${path('/dashboard/polls')}?tab=active">Active</a>
@@ -3124,6 +3454,817 @@ app.post(path('/register'), express.urlencoded({ extended: true }), async (req, 
     return res.redirect(303, path('/dashboard'));
   } catch (e) {
     return res.status(500).send(String(e.message || e));
+  }
+});
+
+
+
+
+// ——— Nicknames dashboard (bot owner only) ———
+const NICK_COOLDOWN_MS = 3 * 24 * 60 * 60 * 1000;
+function nickDbKey(guildId, userId) {
+  return `nickname:${guildId}:${userId}`;
+}
+
+async function resolveMember(guild, raw) {
+  const q = String(raw || '').trim();
+  if (!q) return null;
+  // User ID
+  if (/^\d{15,22}$/.test(q)) {
+    return guild.members.fetch(q).catch(() => null);
+  }
+  // Mention <@id>
+  const men = q.match(/^<@!?(\d+)>$/);
+  if (men) return guild.members.fetch(men[1]).catch(() => null);
+
+  // Ensure cache for small/medium guilds
+  try {
+    if ((guild.memberCount || 0) <= 1000) {
+      await guild.members.fetch().catch(() => null);
+    }
+  } catch (_) {}
+
+  const lower = q.toLowerCase().replace(/^@/, '');
+  const all = [...guild.members.cache.values()].filter((m) => !m.user?.bot);
+
+  // exact username / globalName / tag / displayName / nickname
+  let hit =
+    all.find((m) => m.user?.username?.toLowerCase() === lower) ||
+    all.find((m) => m.user?.globalName?.toLowerCase() === lower) ||
+    all.find((m) => m.user?.tag?.toLowerCase() === lower) ||
+    all.find((m) => m.nickname?.toLowerCase() === lower) ||
+    all.find((m) => m.displayName?.toLowerCase() === lower);
+  if (hit) return hit;
+
+  // partial match
+  hit =
+    all.find((m) => m.user?.username?.toLowerCase().includes(lower)) ||
+    all.find((m) => (m.user?.globalName || '').toLowerCase().includes(lower)) ||
+    all.find((m) => (m.nickname || '').toLowerCase().includes(lower));
+  return hit || null;
+}
+
+app.get(path('/dashboard/nicknames'), requireAuth, async (req, res) => {
+  if (typeof denyGuildAdmin === 'function' && denyGuildAdmin(req, res)) return;
+  if (req.dashRole === 'guild_admin') {
+    return res.status(403).send(layoutFor(req, 'Forbidden', '<p class="err">Owner only.</p>', ''));
+  }
+  try {
+    const token = getCookie(req, 'yuri_dash');
+    const sess = sessions.get(token) || {};
+    const guilds = [...(discordClient?.guilds?.cache?.values?.() || [])]
+      .map((g) => ({ id: g.id, name: g.name, members: g.memberCount }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    const guildId =
+      String(req.query.guildId || sess.guildId || process.env.GUILD_ID || '').trim() ||
+      (guilds[0] && guilds[0].id) ||
+      '';
+    if (guildId && sess) sess.guildId = guildId;
+
+    const flash = req.query.ok
+      ? `<p class="ok">${escapeHtml(String(req.query.ok))}</p>`
+      : req.query.err
+        ? `<p class="err">${escapeHtml(String(req.query.err))}</p>`
+        : '';
+
+    const guildOptions = guilds
+      .map(
+        (g) =>
+          `<option value="${escapeHtml(g.id)}"${g.id === guildId ? ' selected' : ''}>${escapeHtml(g.name)} (${g.members})</option>`,
+      )
+      .join('');
+
+    let rows = '';
+    let total = 0;
+    const guild = guildId ? discordClient?.guilds?.cache?.get(guildId) : null;
+    let ownerId = guild?.ownerId || '';
+
+    if (guild) {
+      const dbEntries = [];
+      try {
+        if (discordClient.db?.list) {
+          const found = await discordClient.db.list(`nickname:${guildId}:`);
+          for (const item of found || []) {
+            const key = item.key || item.id || item._id || '';
+            const uid = String(key).split(':').pop();
+            const val = item.value != null ? item.value : item;
+            if (uid && uid !== guildId) {
+              dbEntries.push({
+                userId: uid,
+                ...(typeof val === 'object' && val && !Array.isArray(val) ? val : {}),
+              });
+            }
+          }
+        }
+      } catch (e) {
+        console.error('nick list', e.message);
+      }
+
+      const memberMap = new Map();
+      try {
+        if ((guild.memberCount || 0) <= 500) {
+          await guild.members.fetch().catch(() => null);
+        }
+        for (const m of guild.members.cache.values()) {
+          if (m.user?.bot) continue;
+          memberMap.set(m.id, m);
+        }
+      } catch (_) {}
+
+      const ids = new Set(dbEntries.map((e) => e.userId));
+      for (const [id, m] of memberMap) {
+        if (m.nickname) ids.add(id);
+      }
+
+      const list = [];
+      for (const id of ids) {
+        const m = memberMap.get(id);
+        const db = dbEntries.find((e) => e.userId === id) || {};
+        list.push({
+          userId: id,
+          tag: m?.user?.tag || m?.user?.username || db.tag || id,
+          username: m?.user?.username || '',
+          nick: m?.nickname || db.nickname || null,
+          lastChangedAt: Number(db.lastChangedAt) || 0,
+          isOwner: id === ownerId,
+        });
+      }
+      list.sort((a, b) => String(a.nick || a.tag).localeCompare(String(b.nick || b.tag)));
+      total = list.length;
+
+      rows = list
+        .map((u) => {
+          const cd = u.lastChangedAt ? u.lastChangedAt + NICK_COOLDOWN_MS - Date.now() : 0;
+          const cdTxt = cd > 0 ? `${Math.ceil(cd / 3600000)}h left` : 'ready';
+          const ownerBadge = u.isOwner
+            ? '<span class="badge badge-miss" style="margin-left:6px">SERVER OWNER</span>'
+            : '';
+          return `<div class="nick-row">
+            <div class="nick-meta">
+              <div class="nick-name">${escapeHtml(u.nick || '—')}${ownerBadge}</div>
+              <div class="muted">@${escapeHtml(u.username || u.tag)} · <code>${escapeHtml(u.userId)}</code></div>
+              <div class="muted">Cooldownoldown: ${escapeHtml(cdTxt)}</div>
+            </div>
+            <form method="post" action="${path('/dashboard/nicknames/set')}" class="nick-form">
+              <input type="hidden" name="guildId" value="${escapeHtml(guildId)}"/>
+              <input type="hidden" name="userId" value="${escapeHtml(u.userId)}"/>
+              <input type="text" name="nickname" value="${escapeHtml(u.nick || '')}" maxlength="32" placeholder="nickname" ${u.isOwner ? 'disabled' : ''}/>
+              <div class="nick-actions">
+                <button class="btn" type="submit" ${u.isOwner ? 'disabled' : ''}>Save</button>
+                <button class="btn-danger" type="submit" name="clear" value="1" ${u.isOwner ? 'disabled' : ''}>Clear</button>
+              </div>
+              ${u.isOwner ? '<p class="muted" style="margin:4px 0 0;font-size:11px">Discord blocks bots from changing the server owner nick. Change it in Discord settings.</p>' : ''}
+            </form>
+          </div>`;
+        })
+        .join('');
+    }
+
+    res.send(
+      layoutFor(
+        req,
+        'Nicknames',
+        `<style>
+          .nick-row{display:flex;flex-direction:column;gap:10px;padding:14px 0;border-bottom:1px solid rgba(255,255,255,.06)}
+          .nick-row:last-child{border-bottom:none}
+          .nick-name{font-family:var(--display);font-weight:700;font-size:16px;color:#fff}
+          .nick-form{display:flex;flex-direction:column;gap:8px}
+          .nick-form input[type=text]{width:100%;max-width:100%;box-sizing:border-box}
+          .nick-actions{display:flex;gap:8px;flex-wrap:wrap}
+          .nick-actions .btn,.nick-actions .btn-danger{flex:1;min-width:100px;text-align:center}
+          .nick-set-grid{display:flex;flex-direction:column;gap:10px}
+          @media(min-width:720px){
+            .nick-row{flex-direction:row;align-items:flex-start;justify-content:space-between;gap:16px}
+            .nick-meta{flex:1;min-width:0}
+            .nick-form{flex:1;max-width:360px}
+            .nick-set-grid{flex-direction:row;flex-wrap:wrap;align-items:flex-end}
+            .nick-set-grid > div{flex:1;min-width:180px}
+          }
+        </style>
+        <h1 class="section-title">Nicknames</h1>
+        ${flash}
+        <div class="card">
+          <h2>Select server</h2>
+          <form method="get" action="${path('/dashboard/nicknames')}">
+            <select name="guildId" onchange="this.form.submit()">${guildOptions || '<option value="">No servers</option>'}</select>
+          </form>
+          <p class="muted" style="margin-top:8px">Bot owner only. <strong>Discord does not allow bots to change the server owner's nickname</strong> — that must be done in Discord (Server settings / right‑click yourself).</p>
+        </div>
+
+        <div class="card" style="margin-top:12px">
+          <h2>Set nickname</h2>
+          <form method="post" action="${path('/dashboard/nicknames/set')}" class="nick-set-grid">
+            <input type="hidden" name="guildId" value="${escapeHtml(guildId)}"/>
+            <div>
+              <label>Username or user ID</label>
+              <input type="text" name="user" required placeholder="@username or Discord ID" style="width:100%"/>
+            </div>
+            <div>
+              <label>Nickname</label>
+              <input type="text" name="nickname" maxlength="32" placeholder="Max 32 chars" style="width:100%"/>
+            </div>
+            <div class="nick-actions" style="width:100%">
+              <button class="btn" type="submit">Save</button>
+              <button class="btn-danger" type="submit" name="clear" value="1">Clear</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card" style="margin-top:12px">
+          <h2>Members with nicknames (${total})</h2>
+          ${rows || '<p class="muted">No nicknames found yet. Use the form above or /nickname in Discord.</p>'}
+        </div>`,
+        'nicknames',
+      ),
+    );
+  } catch (e) {
+    res.status(500).send('Nicknames page error: ' + (e.message || e));
+  }
+});
+
+app.post(path('/dashboard/nicknames/set'), requireAuth, express.urlencoded({ extended: true }), async (req, res) => {
+  try {
+    if (req.dashRole === 'guild_admin') {
+      return res.redirect(path('/dashboard/nicknames') + '?err=' + encodeURIComponent('Owner only'));
+    }
+    const guildId = String(req.body.guildId || '').trim();
+    const clear = req.body.clear === '1';
+    let nickname = String(req.body.nickname || '').trim().slice(0, 32);
+    if (clear) nickname = '';
+
+    if (!guildId) {
+      return res.redirect(path('/dashboard/nicknames') + '?err=' + encodeURIComponent('Missing server'));
+    }
+
+    const guild = discordClient?.guilds?.cache?.get(guildId);
+    if (!guild) {
+      return res.redirect(path('/dashboard/nicknames') + '?err=' + encodeURIComponent('Guild not found'));
+    }
+
+    // userId field OR user (username / id)
+    let userRaw = String(req.body.userId || req.body.user || '').trim();
+    const member = await resolveMember(guild, userRaw);
+    if (!member) {
+      return res.redirect(
+        path('/dashboard/nicknames') +
+          '?guildId=' +
+          encodeURIComponent(guildId) +
+          '&err=' +
+          encodeURIComponent('Member not found — try exact username or user ID'),
+      );
+    }
+
+    if (member.id === guild.ownerId) {
+      // Still save preferred nick to Mongo for records, but Discord API cannot apply it
+      const key = nickDbKey(guildId, member.id);
+      let prev = {};
+      try {
+        if (discordClient.db?.get) prev = (await discordClient.db.get(key, {})) || {};
+      } catch (_) {}
+      const history = Array.isArray(prev.history) ? prev.history : [];
+      history.push({ nick: nickname || null, at: Date.now(), by: 'dashboard', note: 'owner_blocked' });
+      try {
+        if (discordClient.db?.set) {
+          await discordClient.db.set(key, {
+            nickname: nickname || null,
+            lastChangedAt: Date.now(),
+            history: history.slice(-20),
+            tag: member.user?.tag || null,
+            updatedAt: Date.now(),
+            ownerBlocked: true,
+          });
+        }
+      } catch (_) {}
+      return res.redirect(
+        path('/dashboard/nicknames') +
+          '?guildId=' +
+          encodeURIComponent(guildId) +
+          '&err=' +
+          encodeURIComponent(
+            "Discord blocks bots from changing the server owner's nickname. Change it yourself in Discord (click your name → Edit Server Profile).",
+          ),
+      );
+    }
+
+    const me = guild.members.me;
+    try {
+      if (me && me.roles.highest.comparePositionTo(member.roles.highest) <= 0) {
+        return res.redirect(
+          path('/dashboard/nicknames') +
+            '?guildId=' +
+            encodeURIComponent(guildId) +
+            '&err=' +
+            encodeURIComponent('Bot role must be higher than that member'),
+        );
+      }
+      await member.setNickname(nickname || null, 'Dashboard nickname edit');
+    } catch (e) {
+      return res.redirect(
+        path('/dashboard/nicknames') +
+          '?guildId=' +
+          encodeURIComponent(guildId) +
+          '&err=' +
+          encodeURIComponent(e.message || 'setNickname failed'),
+      );
+    }
+
+    const key = nickDbKey(guildId, member.id);
+    let prev = {};
+    try {
+      if (discordClient.db?.get) prev = (await discordClient.db.get(key, {})) || {};
+    } catch (_) {}
+    const history = Array.isArray(prev.history) ? prev.history : [];
+    history.push({ nick: nickname || null, at: Date.now(), by: 'dashboard' });
+    try {
+      if (discordClient.db?.set) {
+        await discordClient.db.set(key, {
+          nickname: nickname || null,
+          lastChangedAt: Date.now(),
+          history: history.slice(-20),
+          tag: member.user?.tag || null,
+          updatedAt: Date.now(),
+        });
+      }
+    } catch (_) {}
+
+    return res.redirect(
+      path('/dashboard/nicknames') +
+        '?guildId=' +
+        encodeURIComponent(guildId) +
+        '&ok=' +
+        encodeURIComponent(
+          nickname
+            ? `Nickname set for @${member.user?.username || member.id}`
+            : `Nickname cleared for @${member.user?.username || member.id}`,
+        ),
+    );
+  } catch (e) {
+    return res.redirect(path('/dashboard/nicknames') + '?err=' + encodeURIComponent(e.message || 'Failed'));
+  }
+});
+
+
+
+
+app.post(path('/dashboard/polls/create'), requireAuth, express.urlencoded({ extended: true }), async (req, res) => {
+  try {
+    const guildId = String(req.body.guildId || getSessionGuildId(req) || '').trim();
+    const channelRaw = String(req.body.channel || req.body.channelId || '').trim();
+    const title = String(req.body.title || req.body.question || '').trim().slice(0, 200);
+    const description = String(req.body.description || '').trim().slice(0, 1000);
+    const optionsRaw = String(req.body.options || '');
+    const showCounts = req.body.showCounts === '1' || req.body.showCounts === 'on';
+    const displayStyle = ['text', 'embed', 'both'].includes(req.body.displayStyle) ? req.body.displayStyle : 'embed';
+    const tieBreak = req.body.tieBreak === 'random' ? 'random' : 'keep';
+
+    if (!guildId || !channelRaw || !title) {
+      return res.redirect(path('/dashboard/polls') + '?err=' + encodeURIComponent('Missing server/channel/title'));
+    }
+    const labels = optionsRaw.split(/\r?\n|\|/).map((s) => s.trim()).filter(Boolean).slice(0, 20);
+    if (labels.length < 2) {
+      return res.redirect(path('/dashboard/polls') + '?err=' + encodeURIComponent('Need at least 2 options'));
+    }
+
+    const days = Math.max(0, parseInt(req.body.days, 10) || 0);
+    const hours = Math.max(0, parseInt(req.body.hours, 10) || 0);
+    const minutes = Math.max(0, parseInt(req.body.minutes, 10) || 0);
+    const seconds = Math.max(0, parseInt(req.body.seconds, 10) || 0);
+    let totalSec = days * 86400 + hours * 3600 + minutes * 60 + seconds;
+    if (totalSec < 10) totalSec = 60;
+
+    const guild = discordClient.guilds.cache.get(guildId);
+    if (!guild) {
+      return res.redirect(path('/dashboard/polls') + '?err=' + encodeURIComponent('Guild not found'));
+    }
+
+    let channel = null;
+    if (/^\d{15,22}$/.test(channelRaw)) {
+      channel = await guild.channels.fetch(channelRaw).catch(() => null);
+    } else {
+      const name = channelRaw.replace(/^#/, '').toLowerCase();
+      channel =
+        guild.channels.cache.find(
+          (c) => c.isTextBased?.() && c.name?.toLowerCase() === name,
+        ) || null;
+      if (!channel) {
+        await guild.channels.fetch().catch(() => null);
+        channel = guild.channels.cache.find(
+          (c) => c.isTextBased?.() && c.name?.toLowerCase() === name,
+        ) || null;
+      }
+    }
+    if (!channel?.isTextBased?.()) {
+      return res.redirect(path('/dashboard/polls') + '?err=' + encodeURIComponent('Invalid channel (use #name or ID)'));
+    }
+
+    let pollSvc;
+    try {
+      pollSvc = await import('../services/pollService.js');
+    } catch (_) {
+      try {
+        pollSvc = await import('./services/pollService.js');
+      } catch (e) {
+        return res.redirect(path('/dashboard/polls') + '?err=' + encodeURIComponent('pollService missing'));
+      }
+    }
+
+    const { randomBytes } = await import('crypto');
+    const pollId = randomBytes(6).toString('hex');
+    const question = description ? `${title}\n\n${description}` : title;
+    const poll = {
+      id: pollId,
+      guildId,
+      channelId: channel.id,
+      messageId: null,
+      question: question.slice(0, 400),
+      title,
+      description,
+      options: labels.map((label, i) => ({ id: i, label: label.slice(0, 80), votes: [] })),
+      endsAt: Date.now() + totalSec * 1000,
+      ended: false,
+      showCounts,
+      displayStyle,
+      tieBreak,
+      createdBy: 'dashboard',
+      createdAt: Date.now(),
+      ownerNotify: {},
+    };
+
+    const msg = await channel.send(pollSvc.buildPollMessagePayload(poll));
+    poll.messageId = msg.id;
+    await pollSvc.savePoll(discordClient, poll);
+    await pollSvc.upsertOwnerPollCard?.(discordClient, poll, { note: 'Created from dashboard' }).catch(() => {});
+
+    return res.redirect(path('/dashboard/polls') + '?ok=' + encodeURIComponent('Poll created'));
+  } catch (e) {
+    return res.redirect(path('/dashboard/polls') + '?err=' + encodeURIComponent(e.message || 'Create failed'));
+  }
+});
+
+
+
+app.post(path('/dashboard/giveaways/create'), requireAuth, express.urlencoded({ extended: true }), async (req, res) => {
+  try {
+    const guildId = String(req.body.guildId || getSessionGuildId(req) || '').trim();
+    const channelRaw = String(req.body.channel || req.body.channelId || '').trim();
+    const title = String(req.body.title || '').trim().slice(0, 200);
+    const prize = String(req.body.prize || '').trim().slice(0, 200);
+    const description = String(req.body.description || '').trim().slice(0, 1000);
+    const winners = Math.min(20, Math.max(1, parseInt(req.body.winners, 10) || 1));
+    const displayStyle = ['text', 'embed', 'both'].includes(req.body.displayStyle) ? req.body.displayStyle : 'embed';
+    const minLevel = req.body.minLevel !== '' && req.body.minLevel != null ? parseInt(req.body.minLevel, 10) : null;
+
+    if (!guildId || !channelRaw || !prize) {
+      return res.redirect(path('/dashboard/giveaways') + '?err=' + encodeURIComponent('Missing fields'));
+    }
+
+    const days = Math.max(0, parseInt(req.body.days, 10) || 0);
+    const hours = Math.max(0, parseInt(req.body.hours, 10) || 0);
+    const minutes = Math.max(0, parseInt(req.body.minutes, 10) || 0);
+    const seconds = Math.max(0, parseInt(req.body.seconds, 10) || 0);
+    let totalSec = days * 86400 + hours * 3600 + minutes * 60 + seconds;
+    if (totalSec < 10) totalSec = 3600;
+    const endsAt = Date.now() + totalSec * 1000;
+
+    const guild = discordClient.guilds.cache.get(guildId);
+    if (!guild) {
+      return res.redirect(path('/dashboard/giveaways') + '?err=' + encodeURIComponent('Guild not found'));
+    }
+
+    let channel = null;
+    if (/^\d{15,22}$/.test(channelRaw)) {
+      channel = await guild.channels.fetch(channelRaw).catch(() => null);
+    } else {
+      const name = channelRaw.replace(/^#/, '').toLowerCase();
+      channel =
+        guild.channels.cache.find((c) => c.isTextBased?.() && c.name?.toLowerCase() === name) || null;
+      if (!channel) {
+        await guild.channels.fetch().catch(() => null);
+        channel =
+          guild.channels.cache.find((c) => c.isTextBased?.() && c.name?.toLowerCase() === name) || null;
+      }
+    }
+    if (!channel?.isTextBased?.()) {
+      return res.redirect(path('/dashboard/giveaways') + '?err=' + encodeURIComponent('Invalid channel'));
+    }
+
+    const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = await import('discord.js');
+    const giveawayId = `${guildId}-${Date.now()}`;
+    const reqLines = [];
+    if (minLevel != null && !Number.isNaN(minLevel)) reqLines.push(`📈 Level **${minLevel}+**`);
+
+    const head = title || '🎉 Giveaway';
+    const embed = new EmbedBuilder()
+      .setColor(0xff4655)
+      .setTitle(head.slice(0, 256))
+      .setDescription(
+        `**Prize:** ${prize}\n` +
+          (description ? `${description}\n\n` : '') +
+          `**Winners:** ${winners}\n` +
+          `**Ends:** <t:${Math.floor(endsAt / 1000)}:R> (<t:${Math.floor(endsAt / 1000)}:f>)\n` +
+          (reqLines.length ? `\n**Requirements**\n${reqLines.join('\n')}` : '\n_No special requirements_') +
+          `\n\nClick **Enter** to join!`,
+      )
+      .setFooter({ text: 'Hosted from dashboard' })
+      .setTimestamp(endsAt);
+
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`gw_enter:${giveawayId}`)
+        .setLabel('Enter')
+        .setEmoji('🎉')
+        .setStyle(ButtonStyle.Primary),
+    );
+
+    let payload;
+    if (displayStyle === 'text') {
+      payload = {
+        content:
+          `🎉 **${head}**\n**Prize:** ${prize}\n` +
+          (description ? `${description}\n` : '') +
+          `Winners: ${winners}\nEnds <t:${Math.floor(endsAt / 1000)}:R>\nClick **Enter** to join!`,
+        embeds: [],
+        components: [row],
+      };
+    } else if (displayStyle === 'both') {
+      payload = {
+        content: `🎉 **${head}** — ends <t:${Math.floor(endsAt / 1000)}:R>`,
+        embeds: [embed],
+        components: [row],
+      };
+    } else {
+      payload = { embeds: [embed], components: [row] };
+    }
+
+    const msg = await channel.send(payload);
+    const record = {
+      id: giveawayId,
+      guildId,
+      channelId: channel.id,
+      messageId: msg.id,
+      title: head,
+      prize,
+      description,
+      winners,
+      winnerCount: winners,
+      endsAt,
+      hostId: 'dashboard',
+      entrants: [],
+      participants: [],
+      ended: false,
+      isEnded: false,
+      paused: false,
+      displayStyle,
+      requirements: { minLevel: minLevel != null && !Number.isNaN(minLevel) ? minLevel : null },
+    };
+    await discordClient.db.set(`giveaway:${giveawayId}`, record);
+    try {
+      const active = (await discordClient.db.get('giveaway:active', [])) || [];
+      if (!active.includes(giveawayId)) {
+        active.push(giveawayId);
+        await discordClient.db.set('giveaway:active', active);
+      }
+    } catch (_) {}
+
+    return res.redirect(path('/dashboard/giveaways') + '?ok=' + encodeURIComponent('Giveaway created'));
+  } catch (e) {
+    return res.redirect(path('/dashboard/giveaways') + '?err=' + encodeURIComponent(e.message || 'Create failed'));
+  }
+});
+
+
+
+
+
+// ——— AI Models manager (owner) ———
+app.get(path('/dashboard/ai-models'), requireAuth, async (req, res) => {
+  if (req.dashRole === 'guild_admin') {
+    return res.status(403).send(layoutFor(req, 'Forbidden', '<p class="err">Owner only.</p>', ''));
+  }
+  try {
+    let mod;
+    try { mod = await import('./services/aiService.js'); }
+    catch (_) { mod = await import('../services/aiService.js'); }
+    await mod.reloadAiModels(discordClient);
+    const all = mod.getRuntimeModels({ includeDisabled: true });
+    const guildId = getSessionGuildId(req) || process.env.GUILD_ID || '';
+    let serverCfg = {};
+    try { serverCfg = await mod.getAiConfig(discordClient, guildId); } catch (_) {}
+    const defaultId = serverCfg.modelId || '';
+
+    const flash = req.query.ok
+      ? `<p class="ok">${escapeHtml(String(req.query.ok))}</p>`
+      : req.query.err
+        ? `<p class="err">${escapeHtml(String(req.query.err))}</p>`
+        : '';
+
+    const cards = all
+      .map((m) => {
+        const on = m.enabled !== false;
+        const isDef = m.id === defaultId;
+        const maint = !!m.maintenance;
+        const hasKey = !!(m.apiKey && String(m.apiKey).length);
+        return `<div class="card" style="margin-bottom:10px">
+          <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:flex-start">
+            <div style="flex:1;min-width:200px">
+              <div style="font-family:var(--display);font-weight:700;font-size:16px">
+                ${escapeHtml(m.label)}
+                ${isDef ? '<span class="badge" style="margin-left:6px;background:#ff4655">SERVER DEFAULT</span>' : ''}
+                ${m.builtin ? '<span class="badge" style="margin-left:6px">BUILTIN</span>' : '<span class="badge" style="margin-left:6px">CUSTOM</span>'}
+                ${!on ? '<span class="badge badge-off" style="margin-left:6px">OFF</span>' : ''}
+                ${maint ? '<span class="badge" style="margin-left:6px;background:#f59e0b;color:#000">MAINTENANCE</span>' : ''}
+              </div>
+              <div class="muted" style="font-size:12px;margin-top:4px">
+                id: <code>${escapeHtml(m.id)}</code> ·
+                provider: <code>${escapeHtml(m.provider)}</code> ·
+                model: <code>${escapeHtml(m.model)}</code>
+                ${m.vision ? ' · 👁' : ''}
+                · key: ${hasKey ? '✅ saved in DB' : '⚠ none'}
+              </div>
+              <div class="muted" style="margin-top:6px">${escapeHtml(m.note || '')}</div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <form method="post" action="${path('/dashboard/ai-models/default')}">
+                <input type="hidden" name="id" value="${escapeHtml(m.id)}"/>
+                <input type="hidden" name="guildId" value="${escapeHtml(guildId)}"/>
+                <button class="btn ${isDef ? 'secondary' : ''}" type="submit" ${isDef ? 'disabled' : ''}>${isDef ? 'Default' : 'Set default'}</button>
+              </form>
+              <form method="post" action="${path('/dashboard/ai-models/toggle')}">
+                <input type="hidden" name="id" value="${escapeHtml(m.id)}"/>
+                <input type="hidden" name="enabled" value="${on ? '0' : '1'}"/>
+                <button class="btn ${on ? 'secondary' : ''}" type="submit">${on ? 'Disable' : 'Enable'}</button>
+              </form>
+              ${
+                m.builtin
+                  ? ''
+                  : `<form method="post" action="${path('/dashboard/ai-models/delete')}" onsubmit="return confirm('Delete this model?')">
+                <input type="hidden" name="id" value="${escapeHtml(m.id)}"/>
+                <button class="btn-danger" type="submit">Delete</button>
+              </form>`
+              }
+            </div>
+          </div>
+          <details style="margin-top:10px">
+            <summary style="cursor:pointer;color:#ff6b78">Edit model</summary>
+            <form method="post" action="${path('/dashboard/ai-models/save')}" style="margin-top:10px;display:grid;gap:8px">
+              <input type="hidden" name="id" value="${escapeHtml(m.id)}"/>
+              <input type="hidden" name="builtin" value="${m.builtin ? '1' : '0'}"/>
+              <label>Display name</label>
+              <input type="text" name="label" value="${escapeHtml(m.label)}" maxlength="80" required/>
+              <label>Description (shown in /aimodel)</label>
+              <input type="text" name="note" value="${escapeHtml(m.note || '')}" maxlength="300"/>
+              <label>Provider</label>
+              <select name="provider">
+                ${['pawan','openrouter','naga','openai','gemini','custom'].map((p) => `<option value="${p}"${m.provider===p?' selected':''}>${p}</option>`).join('')}
+              </select>
+              <label>Model string (API id)</label>
+              <input type="text" name="model" value="${escapeHtml(m.model)}" required/>
+              <label>Base URL (optional / custom)</label>
+              <input type="text" name="baseUrl" value="${escapeHtml(m.baseUrl || '')}" placeholder="https://api.example.com/v1"/>
+              <label>API key (stored in MongoDB — leave blank to keep current)</label>
+              <input type="password" name="apiKey" value="" placeholder="${hasKey ? '•••••••• (saved)' : 'Paste API key'}" autocomplete="new-password"/>
+              <label>Custom system instructions (leave empty = use server default instructions)</label>
+              <textarea name="systemInstructions" rows="4" placeholder="Optional per-model personality...">${escapeHtml(m.systemInstructions || '')}</textarea>
+              <label><input type="checkbox" name="vision" value="1"${m.vision?' checked':''}/> Vision / images</label>
+              <label><input type="checkbox" name="maintenance" value="1"${maint?' checked':''}/> Maintenance (users cannot select; shows maintenance message)</label>
+              <label><input type="checkbox" name="enabled" value="1"${on?' checked':''}/> Enabled</label>
+              <button class="btn" type="submit">Save changes</button>
+            </form>
+          </details>
+        </div>`;
+      })
+      .join('');
+
+    res.send(
+      layoutFor(
+        req,
+        'AI Models',
+        `<h1 class="section-title">AI Models</h1>
+        ${flash}
+        <div class="banner"><div class="cap">Server default<small>${escapeHtml(defaultId || 'not set')}</small></div>
+          <p class="muted" style="margin:8px 0 0">Discord <code>/aimodel</code> shows the server default. Keys are stored in MongoDB (you can clear env keys after saving them here). No auto-fallback — fix models here when a provider is down.</p>
+        </div>
+
+        <div class="card">
+          <h2>Add model</h2>
+          <form method="post" action="${path('/dashboard/ai-models/save')}" style="display:grid;gap:8px">
+            <label>ID (slug, unique)</label>
+            <input type="text" name="id" required placeholder="my-cool-model" pattern="[A-Za-z0-9_\\-]+" maxlength="64"/>
+            <label>Display name</label>
+            <input type="text" name="label" required maxlength="80" placeholder="My Cool Model"/>
+            <label>Description</label>
+            <input type="text" name="note" maxlength="300" placeholder="Shown in Discord /aimodel"/>
+            <label>Provider</label>
+            <select name="provider">
+              <option value="pawan">pawan (CosmosRP)</option>
+              <option value="openrouter">openrouter</option>
+              <option value="naga">naga</option>
+              <option value="openai">openai</option>
+              <option value="gemini">gemini</option>
+              <option value="custom">custom (OpenAI-compatible)</option>
+            </select>
+            <label>Model string</label>
+            <input type="text" name="model" required placeholder="cosmosrp / google/... / llama-..."/>
+            <label>Base URL (optional)</label>
+            <input type="text" name="baseUrl" placeholder="Leave blank for provider default"/>
+            <label>API key (saved in database)</label>
+            <input type="password" name="apiKey" placeholder="sk-... or pk-..." autocomplete="new-password"/>
+            <label>Custom instructions (optional)</label>
+            <textarea name="systemInstructions" rows="3" placeholder="Empty = use default AI instructions from AI page"></textarea>
+            <label><input type="checkbox" name="vision" value="1"/> Vision</label>
+            <label><input type="checkbox" name="maintenance" value="1"/> Start in maintenance</label>
+            <button class="btn" type="submit">Add model</button>
+          </form>
+        </div>
+
+        <h2 style="margin-top:18px">All models (${all.length})</h2>
+        ${cards || '<p class="muted">No models</p>'}`,
+        'ai-models',
+      ),
+    );
+  } catch (e) {
+    res.status(500).send('AI models page error: ' + (e.message || e));
+  }
+});
+
+app.post(path('/dashboard/ai-models/save'), requireAuth, express.urlencoded({ extended: true }), async (req, res) => {
+  try {
+    if (req.dashRole === 'guild_admin') {
+      return res.redirect(path('/dashboard/ai-models') + '?err=' + encodeURIComponent('Owner only'));
+    }
+    const mod = await import('./services/aiService.js').catch(() => import('../services/aiService.js'));
+    const isBuiltin = req.body.builtin === '1';
+    // Builtins: allow editing via custom override with same id (upsert custom that shadows)
+    await mod.upsertCustomModel(discordClient, {
+      id: req.body.id,
+      label: req.body.label,
+      note: req.body.note,
+      provider: req.body.provider,
+      model: req.body.model,
+      baseUrl: req.body.baseUrl || null,
+      apiKey: req.body.apiKey || undefined,
+      systemInstructions: req.body.systemInstructions,
+      vision: req.body.vision === '1' || req.body.vision === 'on',
+      maintenance: req.body.maintenance === '1' || req.body.maintenance === 'on',
+      enabled: req.body.enabled === undefined ? true : (req.body.enabled === '1' || req.body.enabled === 'on'),
+    });
+    // also apply enabled toggle for consistency
+    if (req.body.enabled !== undefined) {
+      await mod.setModelEnabled(discordClient, req.body.id, req.body.enabled === '1' || req.body.enabled === 'on');
+    }
+    return res.redirect(path('/dashboard/ai-models') + '?ok=' + encodeURIComponent('Saved — Discord /aimodel updates immediately'));
+  } catch (e) {
+    return res.redirect(path('/dashboard/ai-models') + '?err=' + encodeURIComponent(e.message || 'Save failed'));
+  }
+});
+
+app.post(path('/dashboard/ai-models/default'), requireAuth, express.urlencoded({ extended: true }), async (req, res) => {
+  try {
+    if (req.dashRole === 'guild_admin') {
+      return res.redirect(path('/dashboard/ai-models') + '?err=Owner%20only');
+    }
+    const mod = await import('./services/aiService.js').catch(() => import('../services/aiService.js'));
+    const id = String(req.body.id || '').trim();
+    const guildId = String(req.body.guildId || getSessionGuildId(req) || process.env.GUILD_ID || '').trim();
+    const catalog = mod.findAiModel(id);
+    if (!catalog) {
+      return res.redirect(path('/dashboard/ai-models') + '?err=' + encodeURIComponent('Model not found'));
+    }
+    await mod.saveAiConfig(discordClient, guildId, {
+      modelId: catalog.id,
+      model: catalog.model,
+      provider: catalog.provider,
+    });
+    return res.redirect(path('/dashboard/ai-models') + '?ok=' + encodeURIComponent('Server default → ' + catalog.label));
+  } catch (e) {
+    return res.redirect(path('/dashboard/ai-models') + '?err=' + encodeURIComponent(e.message || 'Failed'));
+  }
+});
+
+app.post(path('/dashboard/ai-models/toggle'), requireAuth, express.urlencoded({ extended: true }), async (req, res) => {
+  try {
+    if (req.dashRole === 'guild_admin') {
+      return res.redirect(path('/dashboard/ai-models') + '?err=Owner%20only');
+    }
+    const mod = await import('./services/aiService.js').catch(() => import('../services/aiService.js'));
+    await mod.setModelEnabled(discordClient, req.body.id, req.body.enabled === '1');
+    return res.redirect(path('/dashboard/ai-models') + '?ok=' + encodeURIComponent('Updated'));
+  } catch (e) {
+    return res.redirect(path('/dashboard/ai-models') + '?err=' + encodeURIComponent(e.message || 'Toggle failed'));
+  }
+});
+
+app.post(path('/dashboard/ai-models/delete'), requireAuth, express.urlencoded({ extended: true }), async (req, res) => {
+  try {
+    if (req.dashRole === 'guild_admin') {
+      return res.redirect(path('/dashboard/ai-models') + '?err=Owner%20only');
+    }
+    const mod = await import('./services/aiService.js').catch(() => import('../services/aiService.js'));
+    await mod.deleteCustomModel(discordClient, req.body.id);
+    return res.redirect(path('/dashboard/ai-models') + '?ok=' + encodeURIComponent('Deleted'));
+  } catch (e) {
+    return res.redirect(path('/dashboard/ai-models') + '?err=' + encodeURIComponent(e.message || 'Delete failed'));
   }
 });
 
