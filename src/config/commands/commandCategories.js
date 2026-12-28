@@ -21,6 +21,19 @@ export const CATEGORY_ICONS = {
   Welcome: '👋',
 };
 
+/** Categories restricted strictly to slash commands (never prefix). */
+export const SLASH_ONLY_CATEGORIES = new Set(['Music']);
+
+/** Help & discovery metadata for command categories. */
+export const CATEGORY_METADATA = {
+  Music: {
+    name: 'Music',
+    icon: CATEGORY_ICONS.Music,
+    slashOnly: true,
+    description: 'Lavalink v4 music playback, filters, lyrics, playlists, and 24/7 voice.',
+  },
+};
+
 /** Commands that always stay available so bot owners can recover access. */
 export const PROTECTED_COMMANDS = new Set(['owner']);
 

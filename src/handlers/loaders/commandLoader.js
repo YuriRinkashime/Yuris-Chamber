@@ -7,6 +7,18 @@ import { logger } from '../../utils/logger.js';
 const commandsPath = fileURLToPath(new URL('../../commands/', import.meta.url));
 const loadedNames = new WeakMap();
 
+export const COMMAND_CATEGORY_WHITELIST = new Set([
+  'Core',
+  'Fun',
+  'Moderation',
+  'Music',
+  'Roles',
+  'Utility',
+  'valorant',
+  'Verification',
+  'Welcome',
+]);
+
 function validateDefinition(definition, label) {
   const { name, description, options = [] } = definition;
   if (typeof name !== 'string' || !/^[-_\p{L}\p{N}]{1,32}$/u.test(name) || name !== name.toLowerCase()) {
@@ -48,7 +60,13 @@ export async function loadCommands(client) {
   const entries = await readdir(commandsPath, { recursive: true, withFileTypes: true });
   for (const entry of entries) {
     if (!entry.isFile() || !entry.name.endsWith('.js')) continue;
-    const command = await readCommand(path.join(entry.parentPath, entry.name));
+    const fullPath = path.join(entry.parentPath, entry.name);
+    const topCategory = path.relative(commandsPath, fullPath).split(path.sep)[0];
+    if (!COMMAND_CATEGORY_WHITELIST.has(topCategory)) {
+      logger.warn(`Skipping command outside category whitelist: ${topCategory}/${entry.name}`);
+      continue;
+    }
+    const command = await readCommand(fullPath);
     const { name } = command.data;
     if (commands.has(name)) throw new Error(`Duplicate command: ${name}`);
     commands.set(name, command);

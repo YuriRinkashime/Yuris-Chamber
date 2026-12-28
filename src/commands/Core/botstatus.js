@@ -24,6 +24,10 @@ export default {
 
     const client = interaction.client;
     const mem = process.memoryUsage();
+    const musicSummary = client.music?.getSummary?.() ?? null;
+    const lavalinkValue = musicSummary?.configured
+      ? `${musicSummary.connectedCount}/${musicSummary.totalCount} online (${musicSummary.activePlayers} players)`
+      : 'Not configured';
     const embed = new EmbedBuilder()
       .setTitle("Yuri's Chamber · Status")
       .setColor(isMaintenanceModeRuntime() ? 0xed4245 : 0x57f287)
@@ -38,6 +42,7 @@ export default {
           value: `${(mem.rss / 1024 / 1024).toFixed(1)} MB`,
           inline: true,
         },
+        { name: 'Lavalink', value: lavalinkValue, inline: true },
         {
           name: 'Maintenance',
           value: isMaintenanceModeRuntime()

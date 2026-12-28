@@ -1,4 +1,4 @@
-import { Client, Collection, Options, GatewayIntentBits, Partials } from 'discord.js';
+import { Client, Collection, Events, Options, GatewayIntentBits, Partials } from 'discord.js';
 import cron from 'node-cron';
 import { ExpiringMap } from './utils/expiringMap.js';
 import config from './config/application.js';
@@ -13,6 +13,7 @@ import { loadCommands, registerCommands } from './handlers/loaders/commandLoader
 import loadEvents from './handlers/loaders/events.js';
 import loadInteractions from './handlers/loaders/interactions.js';
 import { runSafeTask } from './utils/errorHandler.js';
+import { MusicManager, parseLavalinkNodes } from './music/musicManager.js';
 
 export default class YurisChamber extends Client {
   constructor({ exit = code => process.exit(code) } = {}) {
@@ -42,6 +43,7 @@ export default class YurisChamber extends Client {
         GatewayIntentBits.GuildMessageReactions,
         GatewayIntentBits.MessageContent,
         GatewayIntentBits.GuildModeration,
+        GatewayIntentBits.GuildVoiceStates,
       ],
       partials: [Partials.Channel, Partials.Message],
     });
@@ -54,9 +56,32 @@ export default class YurisChamber extends Client {
     this.modals = new Collection();
     this.cooldowns = new ExpiringMap();
     this.db = db;
+    this.music = null;
     this.jobs = [];
     this.exit = exit;
     this.exitCode = 0;
+
+    this.setupMusic();
+  }
+
+  setupMusic() {
+    let nodes = [];
+    try {
+      nodes = parseLavalinkNodes(process.env);
+    } catch (error) {
+      logger.error(`Invalid Lavalink configuration: ${error.message}`);
+      return;
+    }
+
+    if (!nodes.length) return;
+
+    this.music = new MusicManager(this, { nodes });
+    this.on('raw', (packet) => this.music?.sendRawData(packet));
+    this.once(Events.ClientReady, () => {
+      this.music?.init().catch((error) => {
+        logger.error('Failed to initialize MusicManager', error);
+      });
+    });
   }
 
   async start() {
@@ -110,6 +135,9 @@ export default class YurisChamber extends Client {
       }
     };
     await Promise.all(this.jobs.map(job => cleanup('cron job', () => job.stop())));
+    if (this.music) {
+      await cleanup('music', () => this.music.shutdown());
+    }
     await cleanup('Discord', () => this.destroy());
     await cleanup('database', () => this.db.close());
     shutdownLog('Bot stopped.');
