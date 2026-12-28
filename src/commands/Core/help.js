@@ -1,3 +1,4 @@
+import { logger } from '../../utils/logger.js';
 import {
     SlashCommandBuilder,
     ActionRowBuilder,
@@ -28,7 +29,6 @@ const CATEGORY_ICONS = {
     Giveaway: "🎉",
     Tools: "🛠️",
     Search: "🔍",
-    "Reaction Roles": "🎭",
     Birthday: "🎂",
     Verification: "✅",
 };
@@ -69,7 +69,7 @@ export async function createInitialHelpMenu(client) {
         const botName = client?.user?.username || "Bot";
     const embed = createEmbed({
         title: `📖 ${botName} Help`,
-        description: "Commands for BANORANT · verify, ranks, birthday, AI, and more.",
+        description: "Commands for BANORANT · verify, ranks, birthday, and more.",
         color: 'primary',
         thumbnail: client.user?.displayAvatarURL?.({ size: 1024 }),
         fields: [
@@ -79,7 +79,6 @@ export async function createInitialHelpMenu(client) {
                     '**1. Verify** — Go to `#verify` and complete Age → Gender → Rank.',
                     '**2. Birthday** — Use `/birthday set` in `#setupyour-birthday`.',
                     '**3. Rank** — Use `/rankupdate` in `#rank-update`.',
-                    '**4. AI** — Ask the bot with `/prompt`.',
                 ].join('\n'),
                 inline: false,
             },
@@ -89,7 +88,6 @@ export async function createInitialHelpMenu(client) {
                     '`/help` — This menu',
                     '`/birthday set|view|remove` — Birthday & age roles',
                     '`/rankupdate` — Change Valorant rank role',
-                    '`/prompt` — Talk to the server AI',
                     '`/ping` — Bot latency',
                 ].join('\n'),
                 inline: false,
@@ -101,7 +99,6 @@ export async function createInitialHelpMenu(client) {
                     '`/roleinfo` — User / role IDs',
                     '`/deleterole` — Delete a role',
                     '`/channellock` — Lock channel to specific commands',
-                    'Web dashboard — AI, maintenance, command toggles',
                 ].join('\n'),
                 inline: false,
             },
@@ -149,7 +146,6 @@ export default {
 
     async execute(interaction, guildConfig, client) {
         
-        const { MessageFlags } = await import('discord.js');
         await InteractionHelper.safeDefer(interaction);
         
         const { embeds, components } = await createInitialHelpMenu(client);

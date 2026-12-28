@@ -1,5 +1,3 @@
-import { logger } from '../utils/logger.js';
-
 export const botConfig = {
   // =========================
   // BOT PRESENCE (what users see under the bot name)
@@ -34,21 +32,10 @@ export const botConfig = {
   // COMMAND BEHAVIOR
   // =========================
   commands: {
-    // Bot owner user IDs (comma-separated in OWNER_IDS env var).
-    // Owners can access owner/admin-level bot commands.
-    owners: process.env.OWNER_IDS?.split(",").map((id) => id.trim()).filter(Boolean) || [],
-
     // Default wait time between command uses (in seconds).
     defaultCooldown: 3,
 
-    // If true, old commands are removed before re-registering.
-    deleteCommands: false,
-
-    // Optional server ID retained for tutorial compatibility; not used for command registration.
     testGuildId: process.env.TEST_GUILD_ID,
-
-    // When true (or MAINTENANCE_MODE=true), only bot owners can run commands.
-    maintenanceMode: process.env.MAINTENANCE_MODE === "true",
 
     // Command prefix for text-based commands (e.g., "!" for "!ping").
     // Supports both slash commands and prefix commands.
@@ -440,7 +427,6 @@ export const botConfig = {
     missingPermissions:
       "I am missing required permissions to perform this action.",
     commandDisabled: "This command has been disabled.",
-    maintenanceMode: "Bot is under maintenance, all commands has been disabled. Please wait for the bot to online.",
   },
 
   // =========================
@@ -456,14 +442,11 @@ export const botConfig = {
     welcome: true,
 
     // Community engagement systems.
-    tickets: true,
     giveaways: true,
     birthday: true,
-    counter: true,
 
     // Security and self-service systems.
     verification: true,
-    reactionRoles: true,
 
     // Utility/quality-of-life modules.
     voice: true,
@@ -475,45 +458,37 @@ export const botConfig = {
   },
 };
 
-export function validateConfig(config) {
-  const errors = [];
-
-  if (process.env.NODE_ENV !== 'production') {
-    logger.debug('Environment variables check:');
-    logger.debug('DISCORD_TOKEN exists:', !!process.env.DISCORD_TOKEN);
-    logger.debug('TOKEN exists:', !!process.env.TOKEN);
-    logger.debug('CLIENT_ID exists:', !!process.env.CLIENT_ID);
-    logger.debug('GUILD_ID exists:', !!process.env.GUILD_ID);
-    logger.debug('MONGODB_URI exists:', !!(process.env.MONGODB_URI||process.env.MONGO_URI));
-    logger.debug('NODE_ENV:', process.env.NODE_ENV);
-  }
-
-  if (!process.env.DISCORD_TOKEN && !process.env.TOKEN) {
-    errors.push("Bot token is required (DISCORD_TOKEN or TOKEN environment variable)");
-  }
-
-  if (!process.env.CLIENT_ID) {
-    errors.push("Client ID is required (CLIENT_ID environment variable)");
-  }
-
-  if (process.env.NODE_ENV === 'production') {
-    const hasMongo = Boolean(process.env.MONGODB_URI || process.env.MONGO_URI);
-    if (!hasMongo) {
-      errors.push(
-        'MongoDB is required in production (set MONGODB_URI)',
-      );
-    }
-  }
-
-  return errors;
+export function getBotOwners() {
+  const ids = (process.env.OWNER_IDS || '').split(',').map(id => id.trim()).filter(Boolean);
+  return ids.length ? ids : [process.env.OWNER_ID?.trim()].filter(Boolean);
 }
 
-const configErrors = validateConfig(botConfig);
-if (configErrors.length > 0) {
-  logger.error("Bot configuration errors:", configErrors.join("\n"));
-  if (process.env.NODE_ENV === "production") {
-    process.exit(1);
+export function isOwner(userId) {
+  return Boolean(userId) && getBotOwners().includes(String(userId));
+}
+
+// Validate only at startup so importing modules never needs live credentials.
+export function validateConfig() {
+  const errors = [];
+  const env = process.env;
+  const snowflake = /^[0-9]{17,20}$/;
+  if (!env.DISCORD_TOKEN?.trim()) errors.push('DISCORD_TOKEN is required');
+  if (!snowflake.test(env.CLIENT_ID || '')) errors.push('CLIENT_ID must be a Discord ID');
+  if (env.TEST_GUILD_ID && !snowflake.test(env.TEST_GUILD_ID)) errors.push('Invalid TEST_GUILD_ID');
+  if (getBotOwners().some(id => !snowflake.test(id))) errors.push('Invalid owner ID');
+  if (env.ALLOW_MEMORY_DB && !['0', '1'].includes(env.ALLOW_MEMORY_DB)) {
+    errors.push('ALLOW_MEMORY_DB must be 0 or 1');
   }
+  if (!env.MONGODB_URI?.trim() && (env.ALLOW_MEMORY_DB !== '1' || env.NODE_ENV === 'production')) {
+    errors.push('MONGODB_URI is required unless development memory storage is enabled');
+  }
+  if (env.MONGODB_DB && !env.MONGODB_DB.trim()) errors.push('Invalid MONGODB_DB');
+  if (env.PREFIX && !env.PREFIX.trim()) errors.push('PREFIX cannot be whitespace');
+  for (const key of ['LOG_TO_FILE', 'MAINTENANCE_MODE']) {
+    if (env[key] && !['true', 'false'].includes(env[key])) errors.push(key + ' must be true or false');
+  }
+  if (env.MAINTENANCE_MESSAGE?.length > 500) errors.push('MAINTENANCE_MESSAGE exceeds 500 characters');
+  return errors;
 }
 
 export const BotConfig = botConfig;
@@ -529,10 +504,7 @@ const COMMAND_CATEGORY_FEATURE_MAP = {
   logging: "logging",
   moderation: "moderation",
   music: "music",
-  reaction_roles: "reactionRoles",
   search: "search",
-  serverstats: "counter",
-  ticket: "tickets",
   tools: "tools",
   utility: "utility",
   verification: "verification",
@@ -547,31 +519,7 @@ export function getCommandPrefix() {
   return botConfig.commands?.prefix ?? "!";
 }
 
-export function getBotOwners() {
-  return (botConfig.commands?.owners ?? [])
-    .map((id) => String(id).trim())
-    .filter(Boolean);
-}
-
-export function isBotOwner(userId) {
-  if (!userId) {
-    return false;
-  }
-
-  return getBotOwners().includes(String(userId));
-}
-
-import {
-  isMaintenanceModeRuntime,
-  getMaintenanceMessage,
-} from '../services/runtimeSettings.js';
-
-export function isMaintenanceMode() {
-  return (
-    botConfig.commands?.maintenanceMode === true ||
-    isMaintenanceModeRuntime()
-  );
-}
+export { isMaintenanceModeRuntime as isMaintenanceMode } from '../services/runtimeSettings.js';
 
 export function getBotMessage(key, replacements = {}) {
   let message = botConfig.messages?.[key] || key;

@@ -1,3 +1,4 @@
+import { getBotOwners, isOwner } from '../config/bot.js';
 import {
   EmbedBuilder,
   ActionRowBuilder,
@@ -137,14 +138,6 @@ export async function listEndedPolls(client, { verifyDiscord = false } = {}) {
   );
 }
 
-function ownerIds() {
-  const raw = process.env.OWNER_IDS || process.env.OWNER_ID || '';
-  return String(raw)
-    .split(/[,\s]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
-
 export function buildOwnerPollCard(poll, { note = null } = {}) {
   const { options, total, winners, max } = getPollStats(poll);
   const lines = options.map((o, i) => {
@@ -202,7 +195,7 @@ export function buildOwnerControlButtons(poll) {
 }
 
 export async function upsertOwnerPollCard(client, poll, { note = null } = {}) {
-  const ids = ownerIds();
+  const ids = getBotOwners();
   if (!ids.length || !client?.users) return;
 
   poll.ownerNotify = poll.ownerNotify || {};
@@ -379,7 +372,7 @@ export function buildPollButtons(poll, disabled = false) {
     );
   });
   if (row.components.length) rows.push(row);
-  // Edit / End only on dashboard + owner DM — not on public poll message
+  // Owners receive separate edit and end controls in DMs.
   return rows;
 }
 
@@ -512,11 +505,7 @@ export async function purgePollIfMessageMissing(client, poll) {
 /** Check if member can manage this poll */
 export function canManagePoll(interaction, poll) {
   if (!interaction?.user?.id) return false;
-  const owners = String(process.env.OWNER_IDS || process.env.OWNER_ID || '')
-    .split(/[,\s]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (owners.includes(interaction.user.id)) return true;
+  if (isOwner(interaction.user.id)) return true;
   if (poll?.createdBy && poll.createdBy === interaction.user.id) return true;
   try {
     if (interaction.memberPermissions?.has?.('ManageMessages')) return true;
@@ -524,7 +513,7 @@ export function canManagePoll(interaction, poll) {
   return false;
 }
 
-/** Apply edits from dashboard or Discord modal */
+/** Apply edits from the Discord modal */
 export async function applyPollEdit(client, poll, {
   question,
   optionsText,

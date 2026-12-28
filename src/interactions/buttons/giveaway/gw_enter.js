@@ -1,6 +1,5 @@
 import { MessageFlags } from 'discord.js';
 import { getUserLevelData } from '../../../services/leveling/leveling.js';
-import { isMaintenanceModeRuntime, getMaintenanceMessage } from '../../../services/runtimeSettings.js';
 
 export default {
   name: 'gw_enter',
@@ -16,13 +15,9 @@ export default {
       });
     }
 
-    if (g.paused || isMaintenanceModeRuntime()) {
+    if (g.paused) {
       return interaction.reply({
-        content:
-          '🛠️ Giveaway is **paused**' +
-          (isMaintenanceModeRuntime()
-            ? ` — maintenance\n${getMaintenanceMessage() || ''}`
-            : ' — editing in progress. Try again shortly.'),
+        content: 'Giveaway paused for editing. Try again shortly.',
         flags: MessageFlags.Ephemeral,
       });
     }

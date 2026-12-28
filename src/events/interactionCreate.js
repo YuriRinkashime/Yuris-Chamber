@@ -3,7 +3,7 @@ import { logger } from '../utils/logger.js';
 import { getGuildConfig } from '../services/config/guildConfig.js';
 import {
   getBotMessage,
-  isBotOwner,
+  isOwner,
   isCommandCategoryEnabled,
   isMaintenanceMode } from '../config/bot.js';
 import botConfig from '../config/bot.js';
@@ -12,14 +12,11 @@ import { InteractionHelper } from '../utils/interactionHelper.js';
 import { createInteractionTraceContext, runWithTraceContext } from '../utils/logger.js';
 import { validateChatInputPayloadOrThrow } from '../utils/commandInputValidation.js';
 import { enforceAbuseProtection, formatCooldownDuration } from '../utils/abuseProtection.js';
-import { isCommandEnabled } from '../services/commandAccessService.js';
+import { isCommandEnabledInConfig, isProtectedCommand } from '../services/commandAccessService.js';
 import { resolveSlashAccessKey } from '../utils/messageAdapter.js';
-import { isCollectorManagedComponent } from '../utils/collectorComponents.js';
 import { ResponseCoordinator } from '../utils/responseCoordinator.js';
 import { enforceDefaultCommandPermissions } from '../utils/permissionGuard.js';
-import {
-  isMaintenanceModeRuntime,
-  getMaintenanceMessage } from '../services/runtimeSettings.js';
+import { getMaintenanceMessage } from '../services/runtimeSettings.js';
 
 const COMMAND_ERROR_SUBTYPES = {
   warn: 'warn_failed',
@@ -29,12 +26,8 @@ const COMMAND_ERROR_SUBTYPES = {
   timeout: 'timeout_failed',
   untimeout: 'untimeout_failed',
   warnings: 'warnings_view_failed',
-  ticket: 'ticket_failed',
-  serverstats: 'serverstats_failed',
-  gcreate: 'giveaway_failed',
-  gend: 'giveaway_failed',
-  gdelete: 'giveaway_failed',
-  greroll: 'giveaway_failed' };
+  giveaway: 'giveaway_failed',
+};
 
 function withTraceContext(context = {}, traceContext = {}) {
   return {
@@ -57,57 +50,14 @@ export default {
         InteractionHelper.patchInteractionResponses(interaction);
         ResponseCoordinator.attach(interaction);
 
-        const isDmInboxBtn =
-          interaction.isButton() &&
-          (interaction.customId?.startsWith('dm_ai:') ||
-            interaction.customId?.startsWith('dm_human:'));
-        const isDmModal =
-          interaction.isModalSubmit() &&
-          interaction.customId?.startsWith('dm_modal:');
-
-        if (
-          (isMaintenanceMode() || isMaintenanceModeRuntime()) &&
-          !interaction.isAutocomplete() &&
-          !isDmInboxBtn &&
-          !isDmModal
-        ) {
-          const msg =
-            getMaintenanceMessage() ||
-            'Bot is under maintenance, all commands has been disabled. Please wait for the bot to online.';
-          try {
-            if (interaction.replied || interaction.deferred) {
-              await interaction.followUp({ content: `🛠️ ${msg}`, flags: MessageFlags.Ephemeral });
-            } else {
-              await interaction.reply({ content: `🛠️ ${msg}`, flags: MessageFlags.Ephemeral });
-            }
-          } catch (_) {}
+        if (isMaintenanceMode() && !isOwner(interaction.user?.id)) {
+          if (interaction.isAutocomplete()) return await interaction.respond([]);
+          await interaction.reply({
+            content: getMaintenanceMessage(),
+            flags: MessageFlags.Ephemeral,
+            allowedMentions: { parse: [] },
+          });
           return;
-        }
-
-        if (isDmInboxBtn) {
-          const { handleDmOwnerButton } = await import(
-            '../interactions/buttons/dm/dmReply.js'
-          );
-          return handleDmOwnerButton(interaction, client);
-        }
-
-        if (isDmModal) {
-          const userId = interaction.customId.split(':')[1];
-          const { default: modal } = await import(
-            '../interactions/modals/dm_modal.js'
-          );
-          return modal.execute(interaction, client, [userId]);
-        }
-
-        if (
-          interaction.isModalSubmit() &&
-          interaction.customId?.startsWith('say_modal:')
-        ) {
-          const channelId = interaction.customId.split(':')[1];
-          const { default: modal } = await import(
-            '../interactions/modals/say_modal.js'
-          );
-          return modal.execute(interaction, client, [channelId]);
         }
 
         if (interaction.isChatInputCommand()) {
@@ -146,8 +96,6 @@ export default {
             // ===== Custom error: server commands in DMs =====
             if (!interaction.guildId) {
               const DM_ALLOWED = new Set([
-                'cleardms',
-                'prompt',
                 'help',
                 'botstatus',
               ]);
@@ -166,19 +114,6 @@ export default {
               }
             }
 
-            if (isMaintenanceMode() || isMaintenanceModeRuntime()) {
-              throw createError(
-                'Bot is in maintenance mode',
-                ErrorTypes.CONFIGURATION,
-                getMaintenanceMessage() ||
-                  'Bot is under maintenance, all commands has been disabled. Please wait for the bot to online.',
-                withTraceContext(
-                  { commandName: interaction.commandName },
-                  interactionTraceContext,
-                ),
-              );
-            }
-
             if (!isCommandCategoryEnabled(command.category)) {
               throw createError(
                 `Feature disabled for category ${command.category}`,
@@ -195,7 +130,7 @@ export default {
 
             const defaultCooldownSec =
               Number(botConfig.commands?.defaultCooldown) || 0;
-            if (defaultCooldownSec > 0 && !isBotOwner(interaction.user.id)) {
+            if (defaultCooldownSec > 0 && !isOwner(interaction.user.id)) {
               const cooldownKey = `${interaction.user.id}:${interaction.commandName}`;
               const expiresAt = client.cooldowns.get(cooldownKey);
 
@@ -247,21 +182,15 @@ export default {
             }
 
             let guildConfig = null;
-            if (interaction.guild) {
+            // Owner recovery actions must still work when guild settings are unavailable.
+            if (interaction.guild && !isProtectedCommand(interaction.commandName)) {
               guildConfig = await getGuildConfig(
                 client,
                 interaction.guild.id,
                 interactionTraceContext,
               );
               const accessKey = resolveSlashAccessKey(interaction);
-              if (
-                !(await isCommandEnabled(
-                  client,
-                  interaction.guild.id,
-                  accessKey,
-                  command.category,
-                ))
-              ) {
+              if (!isCommandEnabledInConfig(guildConfig, accessKey, command.category)) {
                 throw createError(
                   `Command ${accessKey} is disabled in this guild`,
                   ErrorTypes.CONFIGURATION,
@@ -317,206 +246,13 @@ export default {
             return;
           }
 
-          const focusedOption = interaction.options.getFocused(true);
-
-          if (
-            interaction.commandName === 'apply' &&
-            focusedOption.name === 'application'
-          ) {
-            try {
-              const { getApplicationRoles } = await import(
-                '../utils/database.js'
-              );
-              const roles = await getApplicationRoles(
-                client,
-                interaction.guildId,
-              );
-              const roleName = interaction.options.getString(
-                'application',
-                false,
-              );
-
-              const filtered = roles.filter(
-                (role) =>
-                  role.enabled !== false &&
-                  role.name
-                    .toLowerCase()
-                    .startsWith(roleName?.toLowerCase() || ''),
-              );
-
-              await interaction.respond(
-                filtered.slice(0, 25).map((role) => ({
-                  name: `${role.name}${role.enabled === false ? ' (disabled)' : ''}`,
-                  value: role.name })),
-              );
-            } catch (error) {
-              logger.error('Error handling autocomplete:', {
-                error: error.message,
-                guildId: interaction.guildId,
-                commandName: interaction.commandName });
-              await interaction.respond([]);
-            }
-          } else if (
-            interaction.commandName === 'app-admin' &&
-            focusedOption.name === 'application'
-          ) {
-            try {
-              const { getApplicationRoles } = await import(
-                '../utils/database.js'
-              );
-              const roles = await getApplicationRoles(
-                client,
-                interaction.guildId,
-              );
-              const appName = interaction.options.getString(
-                'application',
-                false,
-              );
-
-              const filtered = roles.filter((role) =>
-                role.name
-                  .toLowerCase()
-                  .startsWith(appName?.toLowerCase() || ''),
-              );
-
-              await interaction.respond(
-                filtered.slice(0, 25).map((role) => ({
-                  name: `${role.name}${role.enabled === false ? ' (disabled)' : ''}`,
-                  value: role.name })),
-              );
-            } catch (error) {
-              logger.error('Error handling app-admin autocomplete:', {
-                error: error.message,
-                guildId: interaction.guildId,
-                commandName: interaction.commandName });
-              await interaction.respond([]);
-            }
-          } else if (
-            interaction.commandName === 'reactroles' &&
-            focusedOption.name === 'panel'
-          ) {
-            try {
-              const {
-                getAllReactionRoleMessages,
-                deleteReactionRoleMessage } = await import('../services/reactionRoleService.js');
-              const guildId = interaction.guildId;
-              const guild = interaction.guild;
-
-              let panels = await getAllReactionRoleMessages(client, guildId);
-
-              if (!panels || panels.length === 0) {
-                await interaction.respond([]);
-                return;
-              }
-
-              const validPanels = [];
-              for (const panel of panels) {
-                if (!panel.messageId || !panel.channelId) continue;
-
-                const channel = guild.channels.cache.get(panel.channelId);
-                if (!channel) {
-                  await deleteReactionRoleMessage(
-                    client,
-                    guildId,
-                    panel.messageId,
-                  ).catch(() => {});
-                  continue;
-                }
-
-                const msg = await channel.messages
-                  .fetch(panel.messageId)
-                  .catch(() => null);
-                if (!msg) {
-                  await deleteReactionRoleMessage(
-                    client,
-                    guildId,
-                    panel.messageId,
-                  ).catch(() => {});
-                  continue;
-                }
-                validPanels.push(panel);
-              }
-
-              if (validPanels.length === 0) {
-                await interaction.respond([]);
-                return;
-              }
-
-              const choices = await Promise.all(
-                validPanels.slice(0, 25).map(async (panel) => {
-                  try {
-                    const channel = guild.channels.cache.get(panel.channelId);
-                    if (!channel) return null;
-
-                    const msg = await channel.messages
-                      .fetch(panel.messageId)
-                      .catch(() => null);
-                    if (!msg) return null;
-
-                    const title =
-                      msg?.embeds?.[0]?.title ?? 'Untitled Panel';
-                    const channelName = channel?.name ?? 'unknown';
-
-                    return {
-                      name: `${title} (${channelName})`.substring(0, 100),
-                      value: panel.messageId };
-                  } catch (e) {
-                    return null;
-                  }
-                }),
-              );
-
-              await interaction.respond(choices.filter((c) => c !== null));
-            } catch (error) {
-              logger.error('Error handling reactroles autocomplete:', {
-                error: error.message,
-                guildId: interaction.guildId,
-                commandName: interaction.commandName });
-              await interaction.respond([]);
-            }
-          }
+          await interaction.respond([]);
         } else if (interaction.isButton()) {
-          if (interaction.customId.startsWith('shared_todo_')) {
-            const parts = interaction.customId.split('_');
-            const buttonType = parts.slice(0, 3).join('_');
-            const listId = parts[3];
-            const button = client.buttons.get(buttonType);
-
-            if (button) {
-              try {
-                await button.execute(interaction, client, [listId]);
-              } catch (error) {
-                await handleInteractionError(
-                  interaction,
-                  error,
-                  withTraceContext(
-                    {
-                      type: 'button',
-                      customId: interaction.customId,
-                      handler: 'todo' },
-                    interactionTraceContext,
-                  ),
-                );
-              }
-            } else {
-              throw createError(
-                `No button handler found for ${buttonType}`,
-                ErrorTypes.CONFIGURATION,
-                'This button is not available.',
-                withTraceContext({ buttonType }, interactionTraceContext),
-              );
-            }
-            return;
-          }
-
           const [customId, ...args] = interaction.customId.split(':');
           const button = client.buttons.get(customId);
 
           if (!button) {
-            if (
-              !interaction.customId.includes(':') ||
-              isCollectorManagedComponent(customId)
-            ) {
+            if (!interaction.customId.includes(':')) {
               return;
             }
 
@@ -548,10 +284,7 @@ export default {
           const selectMenu = client.selectMenus.get(customId);
 
           if (!selectMenu) {
-            if (
-              !interaction.customId.includes(':') ||
-              isCollectorManagedComponent(customId)
-            ) {
+            if (!interaction.customId.includes(':')) {
               return;
             }
 
@@ -578,46 +311,6 @@ export default {
             );
           }
         } else if (interaction.isModalSubmit()) {
-          if (interaction.customId.startsWith('app_modal_')) {
-            try {
-              const { handleApplicationModal } = await import(
-                '../utils/applicationModal.js'
-              ).catch(() => ({}));
-              if (handleApplicationModal) {
-                await handleApplicationModal(interaction);
-              }
-            } catch (error) {
-              await handleInteractionError(
-                interaction,
-                error,
-                withTraceContext(
-                  {
-                    type: 'modal',
-                    customId: interaction.customId,
-                    handler: 'application' },
-                  interactionTraceContext,
-                ),
-              );
-            }
-            return;
-          }
-
-          if (
-            interaction.customId.startsWith('app_review_') ||
-            interaction.customId.startsWith('jtc_') ||
-            interaction.customId.startsWith('config_wizard_modal:') ||
-            interaction.customId.startsWith('log_dash_channel_modal:') ||
-            interaction.customId.startsWith('log_dash_filter_modal:')
-          ) {
-            logger.debug(
-              `Skipping modal handler lookup for inline-awaited modal: ${interaction.customId}`,
-              {
-                event: 'interaction.modal.inline_skipped',
-                traceId: interactionTraceContext.traceId },
-            );
-            return;
-          }
-
           const [customId, ...args] = interaction.customId.split(':');
           const modal = client.modals.get(customId);
 
@@ -682,4 +375,5 @@ export default {
         }
       }
     });
-  } };
+  },
+};

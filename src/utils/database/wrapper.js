@@ -13,14 +13,13 @@ class DatabaseWrapper {
     this.db = null;
     this.useFallback = false;
     this.connectionType = 'none';
-    this.degradedModeWarningShown = false;
     this.degradedReason = null;
   }
 
   async initialize() {
     if (this.initialized) return;
 
-    const uri = process.env.MONGODB_URI || process.env.MONGO_URI;
+    const uri = process.env.MONGODB_URI;
     if (!uri) {
       const allowMem = process.env.ALLOW_MEMORY_DB === '1';
       if (!allowMem) {
@@ -28,7 +27,7 @@ class DatabaseWrapper {
           'MONGODB_URI is missing. Refusing memory DB (would reset levels on restart).',
         );
       }
-      logger.error('MONGODB_URI missing — memory DB (ALLOW_MEMORY_DB=1)');
+      logger.warn('MONGODB_URI missing — memory DB (ALLOW_MEMORY_DB=1)');
       this.db = new MemoryStorage();
       this.useFallback = true;
       this.connectionType = 'memory';
@@ -40,7 +39,7 @@ class DatabaseWrapper {
     let lastErr = null;
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
-        logger.info(`Connecting to MongoDB Atlas (attempt ${attempt}/3)...`);
+        logger.info(`Connecting to MongoDB (attempt ${attempt}/3)...`);
         const ok = await mongoDb.connect();
         if (ok) {
           this.db = mongoDb;
@@ -48,7 +47,7 @@ class DatabaseWrapper {
           this.useFallback = false;
           this.degradedReason = null;
           this.initialized = true;
-          logger.info('✅ MongoDB Atlas initialized (levels persist here)');
+          logger.info('✅ MongoDB initialized (levels persist here)');
           return;
         }
         lastErr = new Error('mongoDb.connect returned false');
@@ -63,6 +62,16 @@ class DatabaseWrapper {
     throw new Error(
       `MongoDB unavailable after 3 attempts: ${lastErr?.message || lastErr}. Levels not loaded.`,
     );
+  }
+
+  async close() {
+    const store = this.db ?? mongoDb;
+    this.db = null;
+    this.initialized = false;
+    this.connectionType = 'none';
+    this.useFallback = false;
+    this.degradedReason = null;
+    await store.close?.();
   }
 
   async set(key, value, ttl = null) {

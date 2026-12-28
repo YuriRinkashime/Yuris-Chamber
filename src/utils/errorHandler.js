@@ -58,15 +58,6 @@ const DISCORD_PERMISSION_CODES = new Set([
     160002, // Cannot reply without permission to read message history
 ]);
 
-// PostgreSQL / node-postgres error codes and errno values that indicate database trouble.
-const DATABASE_ERROR_CODES = new Set([
-    'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT',
-    '57014', // query_canceled (statement timeout)
-    '53300', // too_many_connections
-    '08006', '08001', '08003', // connection failures
-    '40001', '40P01', // serialization failure / deadlock
-]);
-
 export function categorizeError(error) {
     if (error instanceof YurisChamberError) {
         return error.type;
@@ -75,7 +66,7 @@ export function categorizeError(error) {
     const message = error?.message?.toLowerCase() || '';
     const code = error?.code;
 
-    if (typeof code === 'string' && DATABASE_ERROR_CODES.has(code)) {
+    if (error?.name?.startsWith('Mongo')) {
         return ErrorTypes.DATABASE;
     }
 
@@ -92,7 +83,7 @@ export function categorizeError(error) {
         return ErrorTypes.DISCORD_API;
     }
 
-    if (error?.name === 'AbortError' || message.includes('network') || message.includes('fetch failed') || message.includes('enotconn')) {
+    if (error?.name === 'AbortError' || ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT'].includes(code) || message.includes('network') || message.includes('fetch failed') || message.includes('enotconn')) {
         return ErrorTypes.NETWORK;
     }
 
@@ -100,7 +91,7 @@ export function categorizeError(error) {
         return ErrorTypes.PERMISSION;
     }
 
-    if (message.includes('database') || message.includes('postgres') || message.includes('sql') || message.includes('connection') || message.includes('timeout')) {
+    if (message.includes('database') || message.includes('mongodb') || message.includes('connection') || message.includes('timeout')) {
         return ErrorTypes.DATABASE;
     }
 

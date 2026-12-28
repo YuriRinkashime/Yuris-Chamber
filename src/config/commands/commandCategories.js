@@ -14,18 +14,15 @@ export const CATEGORY_ICONS = {
   Logging: '📝',
   Moderation: '🛡️',
   Music: '🎵',
-  Reaction_roles: '🎭',
   Search: '🔍',
-  ServerStats: '📈',
-  Ticket: '🎫',
   Tools: '🛠️',
   Utility: '🔧',
   Verification: '✅',
   Welcome: '👋',
 };
 
-/** Commands that always stay available so admins can recover access. */
-export const PROTECTED_COMMANDS = new Set(['commands', 'configwizard']);
+/** Commands that always stay available so bot owners can recover access. */
+export const PROTECTED_COMMANDS = new Set(['owner']);
 
 export function normalizeCategoryKey(category) {
   return String(category || '')

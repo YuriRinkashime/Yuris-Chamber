@@ -50,7 +50,7 @@ export default {
       return interaction.editReply({ content: result.error || 'Edit failed' });
     }
     return interaction.editReply({
-      content: '✅ Poll updated on Discord + dashboard.',
+      content: '✅ Poll updated on Discord.',
     });
   },
 };

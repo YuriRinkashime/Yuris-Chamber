@@ -10,7 +10,7 @@ import {
   calculateTotalXp,
   getLevelingConfig,
 } from '../../services/leveling/leveling.js';
-import { isBotOwner } from '../../config/bot.js';
+import { isOwner } from '../../config/bot.js';
 
 export default {
   data: new SlashCommandBuilder()
@@ -45,11 +45,10 @@ export default {
   category: 'core',
 
   async execute(interaction) {
-    const isOwner = isBotOwner(interaction.user.id);
     const canManage = interaction.memberPermissions?.has(
       PermissionFlagsBits.ManageGuild,
     );
-    if (!isOwner && !canManage) {
+    if (!isOwner(interaction.user.id) && !canManage) {
       return interaction.reply({
         content: 'You need **Manage Server** or owner access.',
         flags: MessageFlags.Ephemeral,

@@ -19,9 +19,8 @@ const appConfig = {
 
   bot: {
     ...botConfig,
-    token: process.env.DISCORD_TOKEN || process.env.TOKEN,
+    token: process.env.DISCORD_TOKEN,
     clientId: process.env.CLIENT_ID,
-    guildId: process.env.GUILD_ID,
   },
 
   logging: {
@@ -37,24 +36,6 @@ const appConfig = {
       enabled: true,
       colorize: true,
       timestamp: true,
-    },
-    sentry: {
-      enabled: process.env.SENTRY_DSN ? true : false,
-      dsn: process.env.SENTRY_DSN,
-      environment: process.env.NODE_ENV || "development",
-    },
-  },
-
-  api: {
-    port: process.env.PORT || 3000,
-    cors: {
-      origin: process.env.CORS_ORIGIN?.split(",") || "*",
-      methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-      allowedHeaders: ["Content-Type", "Authorization"],
-    },
-    rateLimit: {
-      windowMs: 15 * 60 * 1000,
-      max: 100,
     },
   },
 

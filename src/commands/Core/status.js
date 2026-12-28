@@ -4,7 +4,7 @@ import {
   MessageFlags,
 } from 'discord.js';
 
-const OWNER_ID = '885316532673085482';
+import { isOwner } from '../../config/bot.js';
 
 const TYPE_MAP = {
   Playing: ActivityType.Playing,
@@ -51,7 +51,7 @@ export default {
   category: 'core',
 
   async execute(interaction) {
-    if (interaction.user.id !== OWNER_ID) {
+    if (!isOwner(interaction.user.id)) {
       return interaction.reply({
         content: 'Only the bot owner can use this.',
         flags: MessageFlags.Ephemeral,

@@ -5,7 +5,7 @@ import {
   isMaintenanceModeRuntime,
   getMaintenanceMessage,
 } from '../../services/runtimeSettings.js';
-import { isBotOwner } from '../../config/bot.js';
+import { isOwner } from '../../config/bot.js';
 
 export default {
   data: new SlashCommandBuilder()
@@ -15,15 +15,12 @@ export default {
   category: 'core',
 
   async execute(interaction) {
-    if (!isBotOwner(interaction.user.id)) {
+    if (!isOwner(interaction.user.id)) {
       return interaction.reply({
         content: '❌ Owner only.',
         flags: MessageFlags.Ephemeral,
       });
     }
-
-    // Note: if maintenance is ON, this is also blocked for everyone including owner.
-    // Turn maintenance OFF from the web dashboard to use this command.
 
     const client = interaction.client;
     const mem = process.memoryUsage();

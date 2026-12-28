@@ -1,19 +1,8 @@
-/**
- * Prefix command restrictions — dashboard and advanced setup flows stay slash-only.
- */
-
-/** Top-level commands that cannot be invoked via prefix at all. */
-export const SLASH_ONLY_COMMANDS = new Set([
-  'configwizard',
-  'help',
-  'embedbuilder',
-  'wipedata',
-  'apply',
-]);
+/** Commands that require slash interactions. */
+export const SLASH_ONLY_COMMANDS = new Set(['owner', 'help']);
 
 /** Subcommands blocked for every command when invoked via prefix. */
 export const GLOBAL_BLOCKED_SUBCOMMANDS = new Set([
-  'dashboard',
   'setup',
 ]);
 
@@ -24,17 +13,7 @@ export const GLOBAL_BLOCKED_SUBCOMMAND_GROUPS = new Set([
 
 /** Per-command subcommands that stay slash-only (beyond the global block list). */
 export const COMMAND_BLOCKED_SUBCOMMANDS = {
-  music: new Set([
-    'shuffle',
-    'loop',
-    'seek',
-    'remove',
-    'move',
-    'clear',
-    '247',
-  ]),
   birthday: new Set(['setchannel']),
-  report: new Set(['setchannel']),
 };
 
 function collectSubcommandNames(commandJson) {

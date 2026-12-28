@@ -3,7 +3,6 @@ import { getColor, botConfig } from '../config/bot.js';
 import { getWelcomeConfig } from '../utils/database.js';
 import { formatWelcomeMessage } from '../utils/welcome.js';
 import { logger } from '../utils/logger.js';
-import { clearUserAiData } from '../services/aiService.js';
 
 export default {
   name: Events.GuildMemberRemove,
@@ -13,12 +12,6 @@ export default {
     try {
       const { guild, user } = member;
       if (!guild || !user) return;
-
-      // Wipe AI history/prefs for this member (only existed if they used AI)
-      try {
-        await clearUserAiData(member.client, guild.id, user.id);
-      } catch (_) {}
-
 
       const welcomeConfig = await getWelcomeConfig(member.client, guild.id).catch(() => null);
       if (!welcomeConfig?.goodbyeEnabled) return;

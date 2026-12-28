@@ -39,7 +39,7 @@ function cacheDel(key) {
 
 class MongoKvStore {
   async connect() {
-    const uri = process.env.MONGODB_URI || process.env.MONGO_URI;
+    const uri = process.env.MONGODB_URI;
     if (!uri) throw new Error('MONGODB_URI env var is missing');
 
     client = new MongoClient(uri, {
@@ -47,20 +47,27 @@ class MongoKvStore {
       serverSelectionTimeoutMS: 15_000,
       retryWrites: true,
     });
-    await client.connect();
-    await client.db().command({ ping: 1 });
-
-    let dbName = process.env.MONGODB_DB || 'yuris_chamber';
     try {
-      const path = new URL(uri).pathname.replace(/^\//, '').split('?')[0];
-      if (path) dbName = path;
-    } catch (_) {}
+      await client.connect();
+      // Preserve database names embedded in existing connection strings.
+      const hasDatabase = /^[^:]+:\/\/[^/]+\/[^/?]+/.test(uri.split('?')[0]);
+      const db = client.db(hasDatabase ? undefined : process.env.MONGODB_DB || 'yuris_chamber');
+      await db.command({ ping: 1 });
+      collection = db.collection('kv');
+      logger.info('MongoDB connected', { database: db.databaseName, collection: 'kv' });
+      return true;
+    } catch (error) {
+      await this.close();
+      throw error;
+    }
+  }
 
-    const db = client.db(dbName || 'yuris_chamber');
-    collection = db.collection('kv');
-    await collection.createIndex({ _id: 1 }).catch(() => {});
-    logger.info(`✅ MongoDB connected (db=${dbName}, collection=kv)`);
-    return true;
+  async close() {
+    const current = client;
+    client = null;
+    collection = null;
+    cache.clear();
+    await current?.close();
   }
 
   async get(key, defaultValue = null) {
@@ -88,7 +95,6 @@ class MongoKvStore {
 
   async set(key, value, _ttl = null) {
     const k = String(key);
-    cacheSet(k, value); // update cache immediately so levels don't read stale 0
     if (!collection) {
       throw new Error('MongoDB not connected — cannot save ' + k);
     }
@@ -97,6 +103,7 @@ class MongoKvStore {
       { $set: { value, updatedAt: Date.now() } },
       { upsert: true },
     );
+    cacheSet(k, value);
     return true;
   }
 

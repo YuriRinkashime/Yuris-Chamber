@@ -1,207 +1,89 @@
-import fs from 'fs/promises';
-import path from 'path';
-import { fileURLToPath, pathToFileURL } from 'url';
-import { Collection } from 'discord.js';
+import { readdir } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { Collection, Routes } from 'discord.js';
 import { logger } from '../../utils/logger.js';
-import botConfig from '../../config/bot.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const MAX_COMMANDS = 100;
-const COMMAND_COUNT_WARN_THRESHOLD = 90;
+const commandsPath = fileURLToPath(new URL('../../commands/', import.meta.url));
+const loadedNames = new WeakMap();
 
-function getSubcommandInfo(commandData) {
-    const subcommands = [];
-    
-    if (commandData.options) {
-        for (const option of commandData.options) {
-            if (option.type === 1) {
-                subcommands.push(option.name);
-            } else if (option.type === 2) {
-                if (option.options) {
-                    for (const subOption of option.options) {
-                        if (subOption.type === 1) {
-                            subcommands.push(`${option.name}/${subOption.name}`);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    
-    return subcommands;
+function validateDefinition(definition, label) {
+  const { name, description, options = [] } = definition;
+  if (typeof name !== 'string' || !/^[-_\p{L}\p{N}]{1,32}$/u.test(name) || name !== name.toLowerCase()) {
+    throw new Error(`Invalid command or option name in ${label}`);
+  }
+  if (typeof description !== 'string' || !description.trim() || description.length > 100) {
+    throw new Error(`Invalid description for ${label} / ${name}`);
+  }
+  const names = new Set();
+  for (const option of options) {
+    validateDefinition(option, name);
+    if (names.has(option.name)) throw new Error(`Duplicate option in ${name}: ${option.name}`);
+    names.add(option.name);
+  }
 }
 
-async function getAllFiles(directory, fileList = []) {
-    const files = await fs.readdir(directory, { withFileTypes: true });
-    
-    for (const file of files) {
-        const filePath = path.join(directory, file.name);
-        
-        if (file.isDirectory()) {
-            if (file.name === 'modules') continue;
-            await getAllFiles(filePath, fileList);
-        } else if (file.name.endsWith('.js')) {
-            fileList.push(filePath);
-        }
-    }
-    
-    return fileList;
+function serialize(command, label) {
+  if (typeof command?.data?.toJSON !== 'function' || typeof command.execute !== 'function') {
+    throw new Error(`Missing command data or execute in ${label}`);
+  }
+  const payload = command.data.toJSON();
+  validateDefinition(payload, label);
+  if (payload.name !== command.data.name) throw new Error(`Command name mismatch in ${label}`);
+  return payload;
+}
+
+async function readCommand(filePath, reload = false) {
+  const url = pathToFileURL(filePath);
+  if (reload) url.searchParams.set('t', String(Date.now()));
+  const module = await import(url.href);
+  const command = module.default ?? module;
+  serialize(command, filePath);
+  return { ...command, category: path.basename(path.dirname(filePath)), filePath };
 }
 
 export async function loadCommands(client) {
-    client.commands = new Collection();
-    const commandsPath = path.join(__dirname, '../../commands');
+  loadedNames.delete(client);
+  const commands = new Collection();
+  const entries = await readdir(commandsPath, { recursive: true, withFileTypes: true });
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.js')) continue;
+    const command = await readCommand(path.join(entry.parentPath, entry.name));
+    const { name } = command.data;
+    if (commands.has(name)) throw new Error(`Duplicate command: ${name}`);
+    commands.set(name, command);
+  }
+  if (!commands.size || commands.size > 100) throw new Error(`Invalid command count: ${commands.size}`);
 
-    const ALLOWED_CATEGORIES = [
-        'Core',
-        'Verification',
-        'Moderation',
-        'Reaction_roles',
-        'Roles',
-        'Utility',
-        'Fun',
-        'valorant',
-        'Welcome',
-    ];
-
-    const commandFiles = [];
-    for (const category of ALLOWED_CATEGORIES) {
-        const categoryPath = path.join(commandsPath, category);
-        try {
-            const files = await getAllFiles(categoryPath);
-            commandFiles.push(...files);
-        } catch (err) {
-            logger.debug(`Category folder not found (skipping): ${category}`);
-        }
-    }
-
-    logger.info(`Found ${commandFiles.length} command files to load (whitelisted categories only)`);
-
-    const uniqueCommandNames = new Set();
-
-    for (const filePath of commandFiles) {
-        try {
-            const normalizedPath = filePath.replace(/\\/g, '/');
-            const commandDir = path.dirname(filePath);
-            const category = path.basename(commandDir);
-
-            const commandModule = await import(`file://${filePath}`);
-            const command = commandModule.default || commandModule;
-
-            if (!command.data || !command.execute) {
-                logger.warn(`Command at ${filePath} is missing required "data" or "execute" property.`);
-                continue;
-            }
-
-            command.category = category;
-            command.filePath = normalizedPath;
-
-            const primaryCommandName = command.data.name;
-
-            if (!uniqueCommandNames.has(primaryCommandName)) {
-                uniqueCommandNames.add(primaryCommandName);
-                client.commands.set(primaryCommandName, command);
-            }
-
-            logger.info(`Loaded command: ${primaryCommandName} from ${normalizedPath} (category: ${category})`);
-        } catch (error) {
-            logger.error(`Error loading command from ${filePath}:`, error);
-        }
-    }
-
-    logger.info(`Loaded ${client.commands.size} commands`);
-    return client.commands;
+  // Publish only after every module has loaded and serialized successfully.
+  client.commands = commands;
+  loadedNames.set(client, [...commands.keys()]);
+  logger.info(`Loaded ${commands.size} commands`);
+  return commands;
 }
 
-function collectCommandPayloads(client) {
-    const commands = [];
-    let totalSubcommands = 0;
-    const registeredNames = new Set();
-
-    for (const command of client.commands.values()) {
-        if (!command.data || typeof command.data.toJSON !== 'function') continue;
-
-        const commandName = command.data.name;
-        if (registeredNames.has(commandName)) continue;
-
-        registeredNames.add(commandName);
-        const commandJson = command.data.toJSON();
-        commands.push(commandJson);
-        totalSubcommands += getSubcommandInfo(commandJson).length;
-    }
-
-    return { commands, totalSubcommands };
-}
-
-function validateCommands(commands) {
-    const validationErrors = [];
-
-    for (const cmd of commands) {
-        if (cmd.name && cmd.name.length > 32) {
-            validationErrors.push(`Command ${cmd.name} has name longer than 32 chars`);
-        }
-        if (cmd.description && cmd.description.length > 110) {
-            validationErrors.push(`Command ${cmd.name} has description longer than 110 chars`);
-        }
-    }
-
-    if (validationErrors.length > 0) {
-        logger.error('Command validation failed:');
-        validationErrors.forEach(e => logger.error(`  - ${e}`));
-        throw new Error(`Command validation failed with ${validationErrors.length} errors`);
-    }
-}
-
-function prepareCommandsForRegistration(commands) {
-    if (commands.length > MAX_COMMANDS) {
-        logger.warn(`Command count exceeds Discord limit, truncating...`);
-        return commands.slice(0, MAX_COMMANDS);
-    }
-    return commands;
-}
-
-async function registerGlobalCommands(client, clientId, commands, totalSubcommands) {
-    if (!clientId) throw new Error('CLIENT_ID is required');
-    if (!client.rest) throw new Error('Discord REST client is not available');
-
-    logger.info(`Preparing to register ${commands.length} commands globally`);
-    validateCommands(commands);
-
-    const commandsToRegister = prepareCommandsForRegistration(commands);
-
-    if (botConfig.commands?.deleteCommands) {
-        await client.rest.put(`/applications/${clientId}/commands`, { body: [] });
-    }
-
-    await client.rest.put(`/applications/${clientId}/commands`, { body: commandsToRegister });
-    logger.info(`Successfully registered ${commandsToRegister.length} global commands`);
-}
-
-export async function registerCommands(client, options = {}) {
-    const { clientId = null } = options;
-    try {
-        const { commands, totalSubcommands } = collectCommandPayloads(client);
-        await registerGlobalCommands(client, clientId, commands, totalSubcommands);
-    } catch (error) {
-        logger.error('Error registering commands:', error);
-        throw error;
-    }
+export async function registerCommands(client, { clientId } = {}) {
+  if (!clientId) throw new Error('CLIENT_ID is required');
+  const names = loadedNames.get(client);
+  if (!names || names.length !== client.commands.size) throw new Error('Incomplete command registry');
+  const body = names.map(name => {
+    const payload = serialize(client.commands.get(name), name);
+    if (payload.name !== name) throw new Error(`Command changed during registration: ${name}`);
+    return payload;
+  });
+  await client.rest.put(Routes.applicationCommands(clientId), { body });
+  logger.info(`Registered ${body.length} global commands`);
 }
 
 export async function reloadCommand(client, commandName) {
-    const command = client.commands.get(commandName);
-    if (!command) return { success: false, message: `Command "${commandName}" not found` };
-
-    try {
-        const commandPath = path.resolve(command.filePath);
-        const moduleUrl = pathToFileURL(commandPath);
-        moduleUrl.searchParams.set('t', Date.now().toString());
-
-        const newCommand = (await import(moduleUrl.href)).default;
-        client.commands.set(commandName, newCommand);
-        return { success: true, message: `Successfully reloaded command "${commandName}"` };
-    } catch (error) {
-        return { success: false, message: `Error reloading command: ${error.message}` };
-    }
+  const command = client.commands.get(commandName);
+  if (!command) return { success: false, message: `Command "${commandName}" not found` };
+  try {
+    const next = await readCommand(command.filePath, true);
+    if (next.data.name !== commandName) throw new Error('Reload cannot rename commands');
+    client.commands.set(commandName, next);
+    return { success: true, message: `Successfully reloaded command "${commandName}"` };
+  } catch (error) {
+    return { success: false, message: `Error reloading command: ${error.message}` };
+  }
 }
