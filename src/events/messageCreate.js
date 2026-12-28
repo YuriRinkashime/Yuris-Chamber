@@ -1,12 +1,13 @@
+import { channelAllows } from '../utils/channelLocks.js';
 import { getMaintenanceMessage } from '../services/runtimeSettings.js';
 import { Events } from 'discord.js';
 import { logger } from '../utils/logger.js';
-import { getLevelingConfig, getUserLevelData } from '../services/leveling/leveling.js';
+import { getLevelingConfig } from '../services/leveling/leveling.js';
 import { addXp } from '../services/leveling/xpSystem.js';
 import { checkRateLimit } from '../utils/rateLimiter.js';
 import { parsePrefixCommand } from '../utils/prefixParser.js';
 import { supportsPrefixExecution, executePrefixCommand, resolvePrefixAccessKey } from '../utils/messageAdapter.js';
-import { resolveCommandAlias, resolveSubcommandAlias } from '../config/commands/commandAliases.js';
+import { resolveCommandAlias } from '../config/commands/commandAliases.js';
 import { getPrefixRestriction } from '../config/commands/prefixRestrictions.js';
 import { getGuildConfig } from '../services/config/guildConfig.js';
 import { getCommandPrefix, getBotMessage, isOwner, isCommandCategoryEnabled, isMaintenanceMode } from '../config/bot.js';
@@ -22,25 +23,16 @@ export default {
   async execute(message, client) {
     if (!message.guild || message.author.bot) return;
     try {
-      try {
-        const locks =
-          (await client.db.get(`guild:${message.guild.id}:channelLocks`, {})) || {};
-        const lock = locks[message.channel.id];
-        if (lock?.commands?.length) {
-          const member = message.member;
-          const isAdmin =
-            member?.permissions?.has?.('Administrator') ||
-            member?.permissions?.has?.('ManageMessages');
-          if (!isAdmin && message.content?.trim()) {
-            await message.delete().catch(() => {});
-            return;
-          }
-        }
-      } catch (err) {
-        logger.debug('channel lock check failed:', err?.message);
+      const guildConfig = await getGuildConfig(client, message.guild.id);
+      const prefix = guildConfig.prefix || getCommandPrefix();
+      const parsed = parsePrefixCommand(message.content, prefix);
+      const name = parsed && resolveCommandAlias(parsed.commandName);
+      if (!await channelAllows(client, message.guild.id, message.channel, message.member, name)) {
+        await message.delete().catch(() => {});
+        return;
       }
 
-      await handlePrefixCommand(message, client);
+      if (parsed) await handlePrefixCommand(message, client, parsed, prefix, guildConfig);
 
       await handleLeveling(message, client);
     } catch (error) {
@@ -49,16 +41,8 @@ export default {
   },
 };
 
-async function handlePrefixCommand(message, client) {
+async function handlePrefixCommand(message, client, parsed, prefix, guildConfig) {
   try {
-    const guildConfig = await getGuildConfig(client, message.guild.id);
-    const prefix = guildConfig?.prefix || getCommandPrefix();
-    const parsed = parsePrefixCommand(message.content, prefix);
-    
-    if (!parsed) {
-      return; 
-    }
-
     const { commandName, args } = parsed;
     const resolvedCommandName = resolveCommandAlias(commandName);
     logger.info(`Resolved command name: ${resolvedCommandName}`);
@@ -87,7 +71,7 @@ async function handlePrefixCommand(message, client) {
       return;
     }
 
-    const restriction = getPrefixRestriction(command, args, resolveSubcommandAlias);
+    const restriction = getPrefixRestriction(command);
     if (!supportsPrefixExecution(command) || restriction.blocked) {
       if (restriction.blocked && restriction.reason) {
         const embed = createEmbed({
@@ -166,16 +150,6 @@ async function handleLeveling(message, client) {
     }
 
     if (!message.content || message.content.trim().length === 0) {
-      return;
-    }
-
-    const userData = await getUserLevelData(client, message.guild.id, message.author.id);
-
-    const cooldownTime = levelingConfig.xpCooldown || 60;
-    const now = Date.now();
-    const timeSinceLastMessage = now - (userData.lastMessage || 0);
-
-    if (timeSinceLastMessage < cooldownTime * 1000) {
       return;
     }
 

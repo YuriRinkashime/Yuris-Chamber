@@ -16,15 +16,10 @@ export function unwrapReplitData(data) {
     return data;
 }
 
-/**
- * Low-level guild config read. Returns normalized config with defaults;
- * never throws — callers use the guild config service for typed errors.
- */
 export async function readGuildConfig(client, guildId, context = {}) {
     try {
         if (!client?.db || typeof client.db.get !== 'function') {
-            logger.warn(`Database unavailable for readGuildConfig in guild ${guildId}`);
-            return normalizeGuildConfig({}, GUILD_CONFIG_DEFAULTS);
+            throw new Error('Database unavailable for guild config read');
         }
 
         const rawConfig = await client.db.get(getGuildConfigKey(guildId), null);
@@ -43,7 +38,7 @@ export async function readGuildConfig(client, guildId, context = {}) {
             userId: context.userId,
             command: context.command,
         });
-        return normalizeGuildConfig({}, GUILD_CONFIG_DEFAULTS);
+        throw error;
     }
 }
 

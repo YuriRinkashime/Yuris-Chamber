@@ -4,7 +4,6 @@ import { EmbedBuilder } from 'discord.js';
 import { logger } from '../../utils/logger.js';
 import { getGuildConfig, setGuildConfig } from '../config/guildConfig.js';
 import { YurisChamberError, ErrorTypes } from '../../utils/errorHandler.js';
-import { addXp } from './xpSystem.js';
 import { getUserLevelKey } from '../../utils/database/keys.js';
 
 const BASE_XP = 100;
@@ -165,20 +164,20 @@ export async function getLevelingConfig(client, guildId) {
     };
   } catch (error) {
     logger.error(`Error getting leveling config for guild ${guildId}:`, error);
-    return {
-      enabled: true,
-      xpPerMessage: { min: 15, max: 25 },
-      xpCooldown: 20,
-      levelUpMessage: '{user} has leveled up to level {level}!',
-      levelUpChannel: null,
-      ignoredChannels: [],
-      ignoredRoles: [],
-      blacklistedUsers: [],
-      roleRewards: {},
-      announceLevelUp: true,
-      xpMultiplier: 1
-    };
+    throw error;
   }
+}
+
+export function normalizeLevelData(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Invalid level record');
+  const level = Math.min(MAX_LEVEL, Math.max(0, Number(data.level ?? 0)));
+  const xp = Math.max(0, Number(data.xp ?? 0));
+  const totalXp = Math.max(0, Number(data.totalXp ?? data.total_xp ?? 0));
+  const lastMessage = Number(data.lastMessage ?? 0);
+  if (!Number.isInteger(level) || ![xp, totalXp, lastMessage].every(Number.isFinite)) {
+    throw new Error('Invalid level progress');
+  }
+  return { level, xp, totalXp, lastMessage, rank: data.rank ?? 0 };
 }
 
 export async function getUserLevelData(client, guildId, userId) {
@@ -198,41 +197,18 @@ export async function getUserLevelData(client, guildId, userId) {
       `leveling:${guildId}:${userId}`,
     ];
 
-    let data = null;
-    let foundKey = null;
     for (const key of candidates) {
       const raw = await client.db.get(key, null);
-      if (raw && typeof raw === 'object') {
-        data = raw;
-        foundKey = key;
-        break;
-      }
+      if (raw === null) continue;
+      const normalized = normalizeLevelData(raw);
+      if (key === canonical) return normalized;
+
+      // Another worker may have awarded XP while we looked up legacy keys.
+      const migrated = await client.db.updateAtomic(canonical, current =>
+        current === null ? normalized : undefined);
+      return migrated ?? normalizeLevelData(await client.db.get(canonical));
     }
-
-    if (!data) {
-      return {
-        xp: 0,
-        level: 0,
-        totalXp: 0,
-        lastMessage: 0,
-        rank: 0
-      };
-    }
-
-    const normalized = {
-      xp: Math.max(0, data.xp || 0),
-      level: Math.max(0, Math.min(data.level || 0, MAX_LEVEL)),
-      totalXp: Math.max(0, data.totalXp || data.total_xp || 0),
-      lastMessage: data.lastMessage || 0,
-      rank: data.rank || 0
-    };
-
-    // Migrate legacy key → canonical so it never "disappears" again
-    if (foundKey && foundKey !== canonical) {
-      await client.db.set(canonical, normalized).catch(() => {});
-    }
-
-    return normalized;
+    return normalizeLevelData({});
   } catch (error) {
     logger.error(`Error getting user level data for ${userId}:`, error);
     if (error instanceof YurisChamberError) throw error;
@@ -269,7 +245,7 @@ export async function saveUserLevelData(client, guildId, userId, data) {
     };
 
     const key = getUserLevelKey(guildId, userId);
-    await client.db.set(key, sanitizedData);
+    if (!await client.db.set(key, sanitizedData)) throw new Error('Level write failed');
   } catch (error) {
     logger.error(`Error saving user level data for ${userId}:`, error);
     if (error instanceof YurisChamberError) throw error;

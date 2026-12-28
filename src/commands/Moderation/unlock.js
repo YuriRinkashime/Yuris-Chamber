@@ -10,7 +10,7 @@ export default {
     data: new SlashCommandBuilder()
         .setName("unlock")
         .setDescription(
-            "Unlocks the current channel (allows @everyone to send messages again).",
+            "Restore the previous @everyone send permission in this channel.",
         )
 .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels),
     category: "moderation",
@@ -30,24 +30,21 @@ export default {
         const everyoneRole = interaction.guild.roles.everyone;
 
         try {
-            const currentPermissions = channel.permissionsFor(everyoneRole);
-            if (
-                currentPermissions.has(PermissionFlagsBits.SendMessages) ===
-                    true ||
-                currentPermissions.has(PermissionFlagsBits.SendMessages) ===
-                    null
-            ) {
-                return await replyUserError(interaction, { type: ErrorTypes.UNKNOWN, message: `${channel} is not explicitly locked (everyone can already send messages).` });
+            const key = 'guild:' + interaction.guildId + ':sendLock:' + channel.id;
+            const saved = await client.db.get(key);
+            const overwrite = channel.permissionOverwrites.cache?.get(everyoneRole.id);
+            if (channel.permissionOverwrites.cache && !overwrite?.deny.has(PermissionFlagsBits.SendMessages)) {
+                return replyUserError(interaction, { type: ErrorTypes.UNKNOWN, message: 'No explicit lock to remove.' });
             }
-
             await channel.permissionOverwrites.edit(
                 everyoneRole,
-                { SendMessages: true },
+                { SendMessages: saved?.previous ?? null },
                 {
                     type: 0,
                     reason: `Channel unlocked by ${interaction.user.tag}`,
-},
+                },
             );
+            if (saved) await client.db.delete(key);
 
             await logEvent({
                 client,
@@ -67,7 +64,7 @@ export default {
                 embeds: [
                     successEmbed(
                         `🔓 **Channel Unlocked**`,
-                        `${channel} is now unlocked. You may speak now.`,
+                        `${channel} has its previous send permission restored.`,
                     ),
                 ],
             });

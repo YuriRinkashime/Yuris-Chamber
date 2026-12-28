@@ -1,9 +1,10 @@
 // xpSystem.js
 
 import { logger } from '../../utils/logger.js';
-import { getLevelingConfig, getXpForLevel, getUserLevelData, saveUserLevelData } from './leveling.js';
+import { getLevelingConfig, getXpForLevel, getUserLevelData, normalizeLevelData } from './leveling.js';
 import { logEvent, EVENT_TYPES } from '../loggingService.js';
 import { formatLogLine } from '../../utils/logging/logEmbeds.js';
+import { getUserLevelKey } from '../../utils/database/keys.js';
 import { Mutex } from '../../utils/mutex.js';
 import { wrapServiceBoundary } from '../../utils/errorHandler.js';
 
@@ -14,7 +15,7 @@ import { wrapServiceBoundary } from '../../utils/errorHandler.js';
 export const addXp = wrapServiceBoundary(async function addXp(client, guild, member, xpToAdd) {
   const lockKey = `leveling:${guild.id}:${member.user.id}`;
   return await Mutex.runExclusive(lockKey, async () => {
-    if (!xpToAdd || xpToAdd <= 0) {
+    if (!Number.isFinite(xpToAdd) || xpToAdd <= 0) {
       return null;
     }
 
@@ -24,30 +25,34 @@ export const addXp = wrapServiceBoundary(async function addXp(client, guild, mem
       return null;
     }
 
-    const levelData = await getUserLevelData(client, guild.id, member.user.id);
+    const key = getUserLevelKey(guild.id, member.user.id);
+    const prior = await getUserLevelData(client, guild.id, member.user.id);
+    const now = Date.now();
+    const coolingDown = data => data.lastMessage && now - data.lastMessage < (config.xpCooldown ?? 60) * 1000;
+    if (coolingDown(prior)) return null;
 
-    levelData.xp += xpToAdd;
-    levelData.totalXp += xpToAdd;
-    levelData.lastMessage = Date.now();
-
-    let xpNeededForNextLevel = getXpForLevel(levelData.level);
-    let didLevelUp = false;
-    const initialLevel = levelData.level;
-
-    while (levelData.xp >= xpNeededForNextLevel && levelData.level < 1000) {
-      levelData.xp -= xpNeededForNextLevel;
-      levelData.level += 1;
-      didLevelUp = true;
-      xpNeededForNextLevel = getXpForLevel(levelData.level);
-
-      logger.info(`🎉 ${member.user.tag} leveled up to level ${levelData.level} in ${guild.name}`);
-
-      if (config.roleRewards && config.roleRewards[levelData.level]) {
-        await awardRoleReward(guild, member, config.roleRewards[levelData.level], levelData.level);
+    let initialLevel;
+    const levelData = await client.db.updateAtomic(key, current => {
+      // Re-evaluate on every revision conflict, including cross-process awards.
+      const data = normalizeLevelData(current ?? {});
+      if (coolingDown(data)) return;
+      initialLevel = data.level;
+      data.xp += xpToAdd;
+      data.totalXp += xpToAdd;
+      data.lastMessage = now;
+      while (data.level < 1000 && data.xp >= getXpForLevel(data.level)) {
+        data.xp -= getXpForLevel(data.level);
+        data.level++;
       }
-    }
-
+      return data;
+    });
+    if (!levelData) return null;
+    const didLevelUp = levelData.level > initialLevel;
     if (didLevelUp) {
+      for (let level = initialLevel + 1; level <= levelData.level; level++) {
+        const role = config.roleRewards?.[level];
+        if (role) await awardRoleReward(guild, member, role, level);
+      }
       if (config.announceLevelUp) {
         await sendLevelUpAnnouncement(guild, member, levelData, config);
       }
@@ -73,13 +78,11 @@ export const addXp = wrapServiceBoundary(async function addXp(client, guild, mem
       }
     }
 
-    await saveUserLevelData(client, guild.id, member.user.id, levelData);
-
     return {
       level: levelData.level,
       xp: levelData.xp,
       totalXp: levelData.totalXp,
-      xpNeeded: getXpForLevel(levelData.level + 1),
+      xpNeeded: getXpForLevel(Math.min(1000, levelData.level + 1)),
       leveledUp: didLevelUp,
     };
   });

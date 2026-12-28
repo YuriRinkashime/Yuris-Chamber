@@ -87,6 +87,7 @@ export class ResponseCoordinator {
     }
 
     const sentMessage = await this.message.channel.send(payload);
+    this.interaction.replied = true;
     this.setReplyMessage(sentMessage);
     return sentMessage;
   }
@@ -106,36 +107,14 @@ export class ResponseCoordinator {
       return this.edit(payload);
     }
 
+    if (this.isPrefixInteraction()) return this.sendPrefixPayload(payload);
+
+    if (this.interaction.replied) return this.interaction.followUp(payload);
+    const result = this.interaction.deferred
+      ? await this.interaction.editReply(payload)
+      : await this.interaction.reply(payload);
     this.interaction.replied = true;
-
-    if (this.message?.channel) {
-      const sentMessage = await this.message.channel.send(payload);
-      this.setReplyMessage(sentMessage);
-      return sentMessage;
-    }
-
-    if (this.interaction.deferred) {
-      if (this.isPrefixInteraction()) {
-        return this.sendPrefixPayload(payload);
-      }
-      await this.interaction.editReply(payload);
-      return null;
-    }
-
-    if (this.interaction.replied) {
-      if (this.message?.channel) {
-        return this.message.channel.send(payload);
-      }
-      await this.interaction.followUp(payload);
-      return null;
-    }
-
-    if (this.isPrefixInteraction()) {
-      return this.sendPrefixPayload(payload);
-    }
-
-    await this.interaction.reply(payload);
-    return null;
+    return result;
   }
 
   async edit(payload) {

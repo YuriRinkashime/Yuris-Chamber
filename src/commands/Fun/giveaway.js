@@ -1,3 +1,6 @@
+import { randomBytes } from 'node:crypto';
+import { ExpiringMap } from '../../utils/expiringMap.js';
+export { endSimpleGiveaway } from '../../services/giveawayService.js';
 import { parseFlexibleDuration } from '../../utils/duration.js';
 import {
   SlashCommandBuilder,
@@ -5,10 +8,20 @@ import {
   ModalBuilder,
   TextInputBuilder,
   TextInputStyle,
-  ActionRowBuilder,
+  LabelBuilder,
   ChannelType,
-  EmbedBuilder,
 } from 'discord.js';
+
+const drafts = new ExpiringMap(256);
+setInterval(() => drafts.sweep(), 60_000).unref();
+
+export function consumeDraft(interaction) {
+  const token = interaction.customId.split(':')[1];
+  const draft = drafts.get(token);
+  if (!draft || draft.guildId !== interaction.guildId || draft.userId !== interaction.user.id) return null;
+  drafts.delete(token);
+  return draft;
+}
 
 export default {
   data: new SlashCommandBuilder()
@@ -72,50 +85,46 @@ export default {
     const mentionRole = interaction.options.getRole('mention_role');
     const mentionUser = interaction.options.getUser('mention_user');
 
-    const meta = [
-      channel.id,
-      minLevel == null ? '' : String(minLevel),
-      ageRole?.id || '',
-      rankRole?.id || '',
-      extraRole?.id || '',
-      mentionRole?.id || '',
-      mentionUser?.id || '',
-    ].join('|');
+    const token = randomBytes(16).toString('hex');
+    drafts.set(token, {
+      expiresAt: Date.now() + 15 * 60_000,
+      guildId: interaction.guildId,
+      userId: interaction.user.id,
+      channelId: channel.id, minLevel,
+      ageRoleId: ageRole?.id, rankRoleId: rankRole?.id, extraRoleId: extraRole?.id,
+      mentionRoleId: mentionRole?.id, mentionUserId: mentionUser?.id,
+    });
 
     const modal = new ModalBuilder()
-      .setCustomId(`giveaway_modal:${meta}`)
+      .setCustomId(`giveaway_modal:${token}`)
       .setTitle('Create giveaway');
 
-    modal.addComponents(
-      new ActionRowBuilder().addComponents(
+    modal.addLabelComponents(
+      new LabelBuilder().setLabel('Prize').setTextInputComponent(
         new TextInputBuilder()
           .setCustomId('prize')
-          .setLabel('Prize')
           .setStyle(TextInputStyle.Short)
           .setRequired(true)
           .setMaxLength(200),
       ),
-      new ActionRowBuilder().addComponents(
+      new LabelBuilder().setLabel('Duration e.g. 2h / 1d / 1w / 1mo / 1y').setTextInputComponent(
         new TextInputBuilder()
           .setCustomId('duration')
-          .setLabel('Duration e.g. 2h / 1d / 1w / 1mo / 1y')
           .setStyle(TextInputStyle.Short)
           .setRequired(true)
           .setMaxLength(20),
       ),
-      new ActionRowBuilder().addComponents(
+      new LabelBuilder().setLabel('Number of winners').setTextInputComponent(
         new TextInputBuilder()
           .setCustomId('winners')
-          .setLabel('Number of winners')
           .setStyle(TextInputStyle.Short)
           .setValue('1')
           .setRequired(true)
           .setMaxLength(2),
       ),
-      new ActionRowBuilder().addComponents(
+      new LabelBuilder().setLabel('Extra description (optional)').setTextInputComponent(
         new TextInputBuilder()
           .setCustomId('description')
-          .setLabel('Extra description (optional)')
           .setStyle(TextInputStyle.Paragraph)
           .setRequired(false)
           .setMaxLength(500),
@@ -132,62 +141,4 @@ export function parseDuration(str) {
     minMs: 10_000,
     maxMs: 365 * 86_400_000,
   });
-}
-
-export async function endSimpleGiveaway(client, giveawayId) {
-  const key = giveawayId.startsWith('giveaway:') ? giveawayId : `giveaway:${giveawayId}`;
-  const id = key.replace(/^giveaway:/, '');
-  const g = await client.db.get(key, null);
-  if (!g || g.ended) return g;
-  g.ended = true;
-  g.isEnded = true;
-  g.paused = false;
-  g.endedAt = new Date().toISOString();
-
-  const entrants = [...new Set(g.entrants || g.participants || [])];
-  const winnersCount = g.winners || g.winnerCount || 1;
-  const pick = [];
-  const pool = [...entrants];
-  while (pick.length < winnersCount && pool.length) {
-    const i = Math.floor(Math.random() * pool.length);
-    pick.push(pool.splice(i, 1)[0]);
-  }
-  g.winnerIds = pick;
-  g.id = g.id || id;
-  await client.db.set(key, g);
-
-  const channel = await client.channels.fetch(g.channelId).catch(() => null);
-  if (!channel) return g;
-
-  const msg = await channel.messages.fetch(g.messageId).catch(() => null);
-  if (msg) {
-    const embed = EmbedBuilder.from(msg.embeds[0] || {})
-      .setColor(0x5ddea0)
-      .setTitle('🎉 Giveaway ended')
-      .setDescription(
-        `**Prize:** ${g.prize}\n**Winners:** ${
-          pick.length ? pick.map((x) => `<@${x}>`).join(', ') : '_No valid entries_'
-        }\n**Entries:** ${entrants.length}`,
-      );
-    await msg.edit({ embeds: [embed], components: [] }).catch(() => {});
-  }
-
-  if (!pick.length) {
-    const m = await channel.send(`Giveaway **${g.prize}** ended — no valid entries.`).catch(() => null);
-    if (m) {
-      g.winnerMessageId = m.id;
-      await client.db.set(key, g);
-    }
-  } else {
-    const m = await channel
-      .send({
-        content: `🎉 Congratulations ${pick.map((x) => `<@${x}>`).join(', ')}!\nYou won: **${g.prize}**`,
-      })
-      .catch(() => null);
-    if (m) {
-      g.winnerMessageId = m.id;
-      await client.db.set(key, g);
-    }
-  }
-  return g;
 }

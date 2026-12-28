@@ -35,10 +35,14 @@ export default {
         return await replyUserError(interaction, { type: ErrorTypes.UNKNOWN, message: `${channel} is already locked.` });
       }
 
+      const overwrite = channel.permissionOverwrites.cache.get(everyoneRole.id);
+      const key = 'guild:' + interaction.guildId + ':sendLock:' + channel.id;
+      const previous = overwrite?.allow.has(PermissionFlagsBits.SendMessages) ? true : null;
+      if (!await client.db.set(key, { previous })) throw new Error('Could not save overwrite');
       await channel.permissionOverwrites.edit(
         everyoneRole,
         { SendMessages: false },
-{ type: 0, reason: `Channel locked by ${interaction.user.tag}` },
+        { type: 0, reason: `Channel locked by ${interaction.user.tag}` },
       );
 
       await logEvent({

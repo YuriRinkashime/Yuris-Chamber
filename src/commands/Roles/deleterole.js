@@ -26,6 +26,15 @@ export default {
       });
     }
 
+    const actor = interaction.member;
+    if (interaction.guild.ownerId !== interaction.user.id &&
+        (!actor?.permissions.has(PermissionFlagsBits.ManageRoles) || role.position >= actor.roles.highest.position)) {
+      return interaction.reply({
+        content: 'You can only delete roles below your highest role with Manage Roles.',
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+
     if (role.managed) {
       return interaction.reply({
         content: 'That role is managed by an integration and cannot be deleted.',

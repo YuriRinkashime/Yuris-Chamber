@@ -1,7 +1,5 @@
 // memoryStorage.js
 
-import { logger } from './logger.js';
-
 class MemoryStorage {
     constructor() {
         this.data = new Map();
@@ -9,28 +7,40 @@ class MemoryStorage {
     }
 
     async get(key, defaultValue = null) {
+        return structuredClone(this.read(key) ?? defaultValue);
+    }
+
+    read(key) {
         const value = this.data.get(key);
-        
+
         if (this.expirationTimes.has(key)) {
             const expirationTime = this.expirationTimes.get(key);
             if (Date.now() > expirationTime) {
                 this.data.delete(key);
                 this.expirationTimes.delete(key);
-                return defaultValue;
+                return undefined;
             }
         }
-        
-        return value !== undefined ? value : defaultValue;
+
+        return value;
     }
 
     async set(key, value, ttl = null) {
-        this.data.set(key, value);
-        
+        this.data.set(key, structuredClone(value));
+        this.expirationTimes.delete(key);
+
         if (ttl && ttl > 0) {
             this.expirationTimes.set(key, Date.now() + (ttl * 1000));
         }
-        
+
         return true;
+    }
+
+    async updateAtomic(key, transform) {
+        const next = transform(structuredClone(this.read(key) ?? null));
+        if (next === undefined) return null;
+        this.data.set(key, structuredClone(next));
+        return next;
     }
 
     async delete(key) {
@@ -58,32 +68,19 @@ class MemoryStorage {
     }
 
     async exists(key) {
-        const value = this.data.get(key);
-        
-        if (this.expirationTimes.has(key)) {
-            const expirationTime = this.expirationTimes.get(key);
-            if (Date.now() > expirationTime) {
-                this.data.delete(key);
-                this.expirationTimes.delete(key);
-                return false;
-            }
-        }
-        
-        return value !== undefined;
+        return this.read(key) != null;
     }
 
     async increment(key, amount = 1) {
-        const current = await this.get(key, 0);
-        const newValue = current + amount;
-        await this.set(key, newValue);
-        return newValue;
+        // No await between the read and write.
+        const next = (this.read(key) ?? 0) + amount;
+        if (!Number.isFinite(next)) throw new Error('Invalid counter');
+        this.data.set(key, next);
+        return next;
     }
 
     async decrement(key, amount = 1) {
-        const current = await this.get(key, 0);
-        const newValue = current - amount;
-        await this.set(key, newValue);
-        return newValue;
+        return this.increment(key, -amount);
     }
 
     async clear() {

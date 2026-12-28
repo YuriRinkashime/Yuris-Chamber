@@ -1,5 +1,6 @@
-import { Client, Collection, GatewayIntentBits, Partials } from 'discord.js';
+import { Client, Collection, Options, GatewayIntentBits, Partials } from 'discord.js';
 import cron from 'node-cron';
+import { ExpiringMap } from './utils/expiringMap.js';
 import config from './config/application.js';
 import { validateConfig } from './config/bot.js';
 import { db, initializeDatabase } from './utils/database.js';
@@ -16,6 +17,24 @@ import { runSafeTask } from './utils/errorHandler.js';
 export default class YurisChamber extends Client {
   constructor({ exit = code => process.exit(code) } = {}) {
     super({
+      makeCache: Options.cacheWithLimits({
+        ...Options.DefaultMakeCacheSettings,
+        MessageManager: 20,
+        ReactionManager: 10,
+        ReactionUserManager: 10,
+        GuildMemberManager: {
+          maxSize: 200,
+          keepOverLimit: member => member.id === member.client.user?.id,
+        },
+        UserManager: {
+          maxSize: 500,
+          keepOverLimit: user => user.id === user.client.user?.id,
+        },
+      }),
+      sweepers: {
+        ...Options.DefaultSweeperSettings,
+        messages: { interval: 300, lifetime: 600 },
+      },
       intents: [
         GatewayIntentBits.Guilds,
         GatewayIntentBits.GuildMembers,
@@ -33,7 +52,7 @@ export default class YurisChamber extends Client {
     this.buttons = new Collection();
     this.selectMenus = new Collection();
     this.modals = new Collection();
-    this.cooldowns = new Collection();
+    this.cooldowns = new ExpiringMap();
     this.db = db;
     this.jobs = [];
     this.exit = exit;
@@ -63,9 +82,14 @@ export default class YurisChamber extends Client {
   }
 
   setupCronJobs() {
-    this.jobs.push(cron.schedule('0 6 * * *', runSafeTask('birthday_check', () => checkBirthdays(this))));
-    this.jobs.push(cron.schedule('* * * * *', runSafeTask('giveaway_check', () => checkGiveaways(this))));
-    this.jobs.push(cron.schedule('* * * * *', runSafeTask('poll_check', () => checkPolls(this))));
+    for (const [name, schedule, task] of [
+      ['birthday_check', '*/15 * * * *', checkBirthdays],
+      ['giveaway_check', '* * * * *', checkGiveaways],
+      ['poll_check', '* * * * *', checkPolls],
+      ['cooldown_sweep', '* * * * *', client => client.cooldowns.sweep()],
+    ]) {
+      this.jobs.push(cron.schedule(schedule, runSafeTask(name, () => task(this)), { noOverlap: true }));
+    }
   }
 
   shutdown(reason, code = 0) {

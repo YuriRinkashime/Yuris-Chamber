@@ -86,7 +86,12 @@ class DatabaseWrapper {
   }
 
   async get(key, defaultValue = null) {
+    if (!this.isAvailable()) throw new Error('Database unavailable for read');
     return this.db.get(key, defaultValue);
+  }
+
+  async updateAtomic(key, transform) {
+    return this.db.updateAtomic(key, transform);
   }
 
   async delete(key) {
@@ -104,11 +109,7 @@ class DatabaseWrapper {
   }
 
   async increment(key, amount = 1) {
-    if (this.db.increment) return this.db.increment(key, amount);
-    const current = await this.db.get(key, 0);
-    const newValue = (Number(current) || 0) + amount;
-    await this.db.set(key, newValue);
-    return newValue;
+    return this.db.increment(key, amount);
   }
 
   async decrement(key, amount = 1) {
@@ -116,7 +117,7 @@ class DatabaseWrapper {
   }
 
   isAvailable() {
-    return this.initialized && !this.useFallback;
+    return this.initialized && Boolean(this.db);
   }
 
   isDegraded() {
@@ -153,31 +154,13 @@ export async function initializeDatabase() {
 }
 
 export async function getFromDb(key, defaultValue = null) {
-  try {
-    const value = await db.get(key);
-    return value === null || value === undefined ? defaultValue : value;
-  } catch (error) {
-    logger.error(`Error getting value for key ${key}:`, error);
-    return defaultValue;
-  }
+  return db.get(key, defaultValue);
 }
 
 export async function setInDb(key, value, ttl = null) {
-  try {
-    await db.set(key, value, ttl);
-    return true;
-  } catch (error) {
-    logger.error(`Error setting value for key ${key}:`, error);
-    return false;
-  }
+  return db.set(key, value, ttl);
 }
 
 export async function deleteFromDb(key) {
-  try {
-    await db.delete(key);
-    return true;
-  } catch (error) {
-    logger.error(`Error deleting key ${key}:`, error);
-    return false;
-  }
+  return db.delete(key);
 }

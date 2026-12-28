@@ -1,3 +1,4 @@
+import { ExpiringMap } from './expiringMap.js';
 // abuseProtection.js
 
 import { checkRateLimit, getRateLimitStatus, clearAllRateLimits } from './rateLimiter.js';
@@ -30,7 +31,8 @@ const RISKY_COMMAND_NAMES = new Set([
   'unlock'
 ]);
 
-const blockedAttemptStore = new Map();
+const blockedAttemptStore = new ExpiringMap(4096);
+setInterval(() => blockedAttemptStore.sweep(), 60_000).unref();
 
 function normalizeCommandCategory(command) {
   return String(command?.category || '').trim().toLowerCase();
@@ -78,6 +80,7 @@ function recordBlockedAttempt(key, commandName, interaction, command, remainingM
   if (!current || now - current.windowStart > anomalyPolicy.windowMs) {
     blockedAttemptStore.set(key, {
       count: 1,
+      expiresAt: now + anomalyPolicy.windowMs,
       windowStart: now,
       thresholdReachedAt: null
     });

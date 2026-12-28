@@ -1,7 +1,6 @@
 // prefixParser.js
 
 import { resolveSubcommandAlias } from '../config/commands/commandAliases.js';
-import { logger } from './logger.js';
 
 export function parsePrefixCommand(content, prefix) {
   if (!content || !content.startsWith(prefix)) {
@@ -90,7 +89,7 @@ export function mapArgumentsToOptions(args, commandData) {
       getString: (name) => args[0] || null,
       getUser: (name) => null,
       getInteger: (name) => parseInt(args[0]) || null,
-      getBoolean: (name) => args[0] === 'true',
+      getBoolean: (name) => args[0] == null ? null : args[0] === 'true',
       getSubcommand: () => null,
       getSubcommandGroup: () => null,
       validateRequired: () => ({ valid: true, missing: [] })
@@ -104,9 +103,6 @@ export function mapArgumentsToOptions(args, commandData) {
   let currentArgs = args;
   let optionDefs = [];
 
-  logger.debug(
-    `Parsing prefix command: commandName=${cmdData.name}, args=${JSON.stringify(args)}, hasSubcommands=${hasSubcommands}, hasSubcommandGroup=${!!subcommandGroup}, optionsCount=${cmdData.options.length}`,
-  );
 
   if (subcommandGroup) {
     if (args.length > 0) {
@@ -118,27 +114,17 @@ export function mapArgumentsToOptions(args, commandData) {
         if (sub) {
           optionDefs = sub.options?.filter((opt) => opt.type !== 1 && opt.type !== 2) || [];
           currentArgs = args.slice(2);
-        } else {
-          logger.debug(`Subcommand ${subcommandName} not found in group ${subcommandGroupName}`);
         }
-      } else if (!group) {
-        logger.debug(`Subcommand group ${subcommandGroupName} not found`);
       }
     }
   } else if (hasSubcommands) {
     if (args.length > 0) {
       const resolvedSubcommand = resolveSubcommandAlias(args[0]);
-      logger.debug(
-        `Looking for subcommand: ${resolvedSubcommand}, available: ${subcommands.map((s) => s.name).join(', ')}`,
-      );
       const sub = subcommands.find((s) => s.name === resolvedSubcommand);
       if (sub) {
         subcommandName = resolvedSubcommand;
         optionDefs = sub.options?.filter((opt) => opt.type !== 1 && opt.type !== 2) || [];
         currentArgs = args.slice(1);
-        logger.debug(`Found subcommand ${subcommandName}, optionDefs: ${optionDefs.length}`);
-      } else {
-        logger.debug(`Subcommand ${resolvedSubcommand} not found`);
       }
     }
   } else {
@@ -155,7 +141,16 @@ export function mapArgumentsToOptions(args, commandData) {
   const missing = [];
   if (subcommandName || (!hasSubcommands && !subcommandGroup)) {
     for (const opt of optionDefs) {
-      if (opt.required && !options[opt.name]) {
+      const raw = options[opt.name];
+      const value = [4, 10].includes(opt.type) ? Number(raw) : raw;
+      if ((opt.required && !raw) || (raw != null && (
+        (opt.type === 4 && !Number.isSafeInteger(value)) ||
+        (opt.type === 10 && !Number.isFinite(value)) ||
+        (opt.type === 5 && !['true', 'false'].includes(raw)) ||
+        value < opt.min_value || value > opt.max_value ||
+        raw.length < opt.min_length || raw.length > opt.max_length ||
+        (opt.choices && !opt.choices.some(choice => choice.value === value))
+      ))) {
         missing.push({
           name: opt.name,
           description: opt.description,
@@ -200,7 +195,7 @@ export function mapArgumentsToOptions(args, commandData) {
     getChannel: (name) => options[name] || null,
     getRole: (name) => options[name] || null,
     getInteger: (name) => options[name] ? parseInt(options[name]) : null,
-    getBoolean: (name) => options[name] === 'true',
+    getBoolean: (name) => options[name] == null ? null : options[name] === 'true',
     getSubcommand: () => subcommandName,
     getSubcommandGroup: () => subcommandGroupName,
     validateRequired: () => ({

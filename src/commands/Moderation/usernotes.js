@@ -84,6 +84,7 @@ export default {
     category: "moderation",
 
     async execute(interaction, config, client) {
+        if (!await InteractionHelper.safeDefer(interaction, { flags: MessageFlags.Ephemeral })) return;
         const subcommand = interaction.options.getSubcommand();
         const targetUser = interaction.options.getUser("target");
         const guildId = interaction.guild.id;
@@ -149,6 +150,7 @@ async function handleAddNote(interaction, targetUser, notes, guildId) {
     const typeInfo = getNoteTypeInfo(type);
 
     return InteractionHelper.safeReply(interaction, {
+        flags: MessageFlags.Ephemeral,
         embeds: [
             successEmbed(
                 `${typeInfo.emoji} Note Added`,
@@ -164,6 +166,7 @@ async function handleAddNote(interaction, targetUser, notes, guildId) {
 async function handleViewNotes(interaction, targetUser, notes) {
     if (notes.length === 0) {
         return InteractionHelper.safeReply(interaction, {
+            flags: MessageFlags.Ephemeral,
             embeds: [
                 infoEmbed(
                     "📝 No Notes",
@@ -190,6 +193,7 @@ async function handleViewNotes(interaction, targetUser, notes) {
     }
 
     return InteractionHelper.safeReply(interaction, {
+        flags: MessageFlags.Ephemeral,
         embeds: [
             infoEmbed(
                 `📝 User Notes (${notes.length})`,
@@ -219,6 +223,7 @@ async function handleRemoveNote(interaction, targetUser, notes, guildId) {
     const typeInfo = getNoteTypeInfo(removedNote.type);
 
     return InteractionHelper.safeReply(interaction, {
+        flags: MessageFlags.Ephemeral,
         embeds: [
             successEmbed(
                 `${typeInfo.emoji} Note Removed`,
@@ -235,6 +240,7 @@ async function handleClearNotes(interaction, targetUser, notes, guildId) {
     
     if (noteCount === 0) {
         return InteractionHelper.safeReply(interaction, {
+            flags: MessageFlags.Ephemeral,
             embeds: [
                 infoEmbed(
                     "No Notes to Clear",
@@ -250,6 +256,7 @@ async function handleClearNotes(interaction, targetUser, notes, guildId) {
     await setInDb(notesKey, notes);
 
     return InteractionHelper.safeReply(interaction, {
+        flags: MessageFlags.Ephemeral,
         embeds: [
             successEmbed(
                 "🗑️ Notes Cleared",

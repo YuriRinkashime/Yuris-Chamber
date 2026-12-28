@@ -33,7 +33,7 @@ function parseDuration(raw) {
 
 function parseSettings(raw) {
   // e.g. "votes=yes style=embed tie=random"
-  const out = { showCounts: false, displayStyle: 'embed', tieBreak: 'keep' };
+  const out = {};
   const s = String(raw || '').toLowerCase();
   if (/votes\s*=\s*(yes|true|1|on|live)/.test(s) || s.includes('show votes')) out.showCounts = true;
   if (/votes\s*=\s*(no|false|0|off|hide)/.test(s)) out.showCounts = false;
@@ -67,10 +67,7 @@ export default {
       settingsRaw = interaction.fields.getTextInputValue('settings') || '';
     } catch (_) {}
 
-    const parsed = parseSettings(settingsRaw);
-    const showCounts = settingsRaw ? parsed.showCounts : fromSlash.showCounts;
-    const displayStyle = settingsRaw ? parsed.displayStyle : fromSlash.displayStyle || 'embed';
-    const tieBreak = settingsRaw ? parsed.tieBreak : fromSlash.tieBreak || 'keep';
+    const { showCounts, displayStyle, tieBreak } = { ...fromSlash, ...parseSettings(settingsRaw) };
 
     const totalSec = parseDuration(durationRaw);
     if (!Number.isFinite(totalSec) || totalSec < 10 || totalSec > 10080 * 60) {
@@ -94,14 +91,14 @@ export default {
       });
     }
 
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const channel =
       interaction.guild.channels.cache.get(channelId) ||
       (await interaction.guild.channels.fetch(channelId).catch(() => null));
 
     if (!channel?.isTextBased?.()) {
-      return interaction.reply({
+      return interaction.editReply({
         content: 'Could not find that channel.',
-        flags: MessageFlags.Ephemeral,
       });
     }
 
@@ -131,15 +128,16 @@ export default {
       ownerNotify: {},
     };
 
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-
     try {
       const msg = await channel.send(buildPollMessagePayload(poll));
       poll.messageId = msg.id;
-      await savePoll(interaction.client, poll);
-      await upsertOwnerPollCard(interaction.client, poll, {
-        note: 'New poll created',
-      }).catch(() => {});
+      try {
+        await savePoll(interaction.client, poll);
+      } catch (error) {
+        await msg.delete().catch(() => {});
+        throw error;
+      }
+      await upsertOwnerPollCard(interaction.client, poll, { note: 'New poll created' }).catch(() => {});
 
       return interaction.editReply({
         content:
@@ -150,7 +148,7 @@ export default {
       });
     } catch (e) {
       return interaction.editReply({
-        content: `Failed to post poll: ${e.message || e}`,
+        content: 'Could not post the poll. Please try again.',
       });
     }
   },

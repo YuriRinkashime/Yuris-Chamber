@@ -1,18 +1,23 @@
-import { ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder, MessageFlags } from 'discord.js';
+import { PermissionFlagsBits, ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder, MessageFlags } from 'discord.js';
 import { successEmbed } from '../utils/embeds.js';
 import { WarningService } from '../services/moderation/warningService.js';
 import { InteractionHelper } from '../utils/interactionHelper.js';
 import { logger } from '../utils/logger.js';
 
 import { replyUserError, ErrorTypes } from '../utils/errorHandler.js';
+function canManageWarnings(interaction, originalModeratorId) {
+  const permissions = interaction.memberPermissions ?? interaction.member?.permissions;
+  return interaction.user.id === originalModeratorId && permissions?.has(PermissionFlagsBits.ModerateMembers);
+}
+
 const warningDeleteSpecificHandler = {
   name: 'warning_delete_specific',
   async execute(interaction, client) {
     try {
       const [, targetUserId, originalModeratorId] = interaction.customId.split(':');
       
-      if (interaction.user.id !== originalModeratorId) {
-        return await replyUserError(interaction, { type: ErrorTypes.PERMISSION, message: 'Only the moderator who viewed these warnings can delete them.' });
+      if (!canManageWarnings(interaction, originalModeratorId)) {
+        return await replyUserError(interaction, { type: ErrorTypes.PERMISSION, message: 'The original moderator must still have Moderate Members permission.' });
       }
 
       const modal = new ModalBuilder()
@@ -44,12 +49,9 @@ const warningClearAllHandler = {
     try {
       const [, targetUserId, originalModeratorId] = interaction.customId.split(':');
       
-      if (interaction.user.id !== originalModeratorId) {
-        return await replyUserError(interaction, { type: ErrorTypes.PERMISSION, message: 'Only the moderator who viewed these warnings can clear them.' });
+      if (!canManageWarnings(interaction, originalModeratorId)) {
+        return await replyUserError(interaction, { type: ErrorTypes.PERMISSION, message: 'The original moderator must still have Moderate Members permission.' });
       }
-
-      const targetUser = await client.users.fetch(targetUserId).catch(() => null);
-      const targetName = targetUser ? targetUser.username : 'this user';
 
       const clearModal = new ModalBuilder()
         .setCustomId(`warning_clear_confirm_modal:${targetUserId}:${interaction.user.id}`)
@@ -79,8 +81,8 @@ async function warningDeleteModalHandler(interaction, client) {
   try {
     const [, targetUserId, originalModeratorId] = interaction.customId.split(':');
     
-    if (interaction.user.id !== originalModeratorId) {
-      return await replyUserError(interaction, { type: ErrorTypes.PERMISSION, message: 'Only the original moderator can delete warnings.' });
+    if (!canManageWarnings(interaction, originalModeratorId)) {
+      return await replyUserError(interaction, { type: ErrorTypes.PERMISSION, message: 'The original moderator must still have Moderate Members permission.' });
     }
 
     const warningNumberInput = interaction.fields.getTextInputValue('warning_number');
@@ -90,7 +92,7 @@ async function warningDeleteModalHandler(interaction, client) {
       return await replyUserError(interaction, { type: ErrorTypes.VALIDATION, message: 'Please enter a valid warning number (e.g., 1, 2, 3).' });
     }
 
-    const deferSuccess = await InteractionHelper.safeDefer(interaction);
+    const deferSuccess = await InteractionHelper.safeDefer(interaction, { flags: MessageFlags.Ephemeral });
     if (!deferSuccess) return;
 
     const guildId = interaction.guildId;
@@ -108,7 +110,6 @@ async function warningDeleteModalHandler(interaction, client) {
 
     logger.info(`[MODERATION] Warning deleted for ${targetUserId} in ${guildId} by ${interaction.user.id}`, {
       warningId: warningToDelete.id,
-      reason: warningToDelete.reason,
       warningNumber
     });
 
@@ -125,8 +126,8 @@ async function warningClearConfirmModalHandler(interaction, client) {
   try {
     const [, targetUserId, originalModeratorId] = interaction.customId.split(':');
     
-    if (interaction.user.id !== originalModeratorId) {
-      return await replyUserError(interaction, { type: ErrorTypes.PERMISSION, message: 'Only the original moderator can clear warnings.' });
+    if (!canManageWarnings(interaction, originalModeratorId)) {
+      return await replyUserError(interaction, { type: ErrorTypes.PERMISSION, message: 'The original moderator must still have Moderate Members permission.' });
     }
 
     const confirmation = interaction.fields.getTextInputValue('delete_confirmation').trim();

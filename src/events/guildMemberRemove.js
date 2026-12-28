@@ -1,5 +1,5 @@
 import { Events, EmbedBuilder, PermissionFlagsBits } from 'discord.js';
-import { getColor, botConfig } from '../config/bot.js';
+import { getColor } from '../config/bot.js';
 import { getWelcomeConfig } from '../utils/database.js';
 import { formatWelcomeMessage } from '../utils/welcome.js';
 import { logger } from '../utils/logger.js';
@@ -13,7 +13,7 @@ export default {
       const { guild, user } = member;
       if (!guild || !user) return;
 
-      const welcomeConfig = await getWelcomeConfig(member.client, guild.id).catch(() => null);
+      const welcomeConfig = await getWelcomeConfig(member.client, guild.id);
       if (!welcomeConfig?.goodbyeEnabled) return;
 
       const goodbyeChannelId = welcomeConfig?.goodbyeChannelId;
@@ -31,12 +31,10 @@ export default {
 
       const formatData = { user, guild, member };
       const goodbyeMessage = formatWelcomeMessage(
-        welcomeConfig.leaveMessage ||
-          welcomeConfig.leaveEmbed?.description ||
-          botConfig.welcome?.defaultGoodbyeMessage ||
-          '{user} has left the server.',
+        welcomeConfig.leaveMessage || welcomeConfig.leaveEmbed?.description,
         formatData,
       );
+      if (!goodbyeMessage.trim()) return;
 
       const embedTitle = formatWelcomeMessage(
         welcomeConfig.leaveEmbed?.title || '👋 Goodbye',
@@ -46,10 +44,10 @@ export default {
         ? formatWelcomeMessage(welcomeConfig.leaveEmbed.footer, formatData)
         : `Goodbye from ${guild.name}!`;
 
-      if (permissions.has(PermissionFlagsBits.EmbedLinks)) {
+      if (welcomeConfig.goodbyeStyle === 'embed' && permissions.has(PermissionFlagsBits.EmbedLinks)) {
         const embed = new EmbedBuilder()
-          .setTitle(embedTitle)
-          .setDescription(goodbyeMessage)
+          .setTitle(embedTitle.slice(0, 256))
+          .setDescription(goodbyeMessage.slice(0, 4096))
           .setColor(welcomeConfig.leaveEmbed?.color || getColor('error') || 0xed4245)
           .setThumbnail(user.displayAvatarURL())
           .addFields(
@@ -57,11 +55,14 @@ export default {
             { name: 'Member Count', value: String(guild.memberCount), inline: true },
           )
           .setTimestamp()
-          .setFooter({ text: embedFooter });
+          .setFooter({ text: embedFooter.slice(0, 2048) });
 
         await channel.send({ embeds: [embed] });
       } else {
-        await channel.send({ content: goodbyeMessage });
+        for (let start = 0; start < goodbyeMessage.length; start += 2000) {
+          const content = goodbyeMessage.slice(start, start + 2000);
+          if (content.trim()) await channel.send({ content, allowedMentions: { parse: [] } });
+        }
       }
     } catch (error) {
       logger.error('Error in guildMemberRemove:', error);

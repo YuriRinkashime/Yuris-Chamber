@@ -1,5 +1,5 @@
 import { getColor } from '../../config/bot.js';
-import { SlashCommandBuilder, PermissionFlagsBits, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
+import { SlashCommandBuilder, PermissionFlagsBits, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags } from 'discord.js';
 import { createEmbed } from '../../utils/embeds.js';
 import { logEvent } from '../../utils/moderation.js';
 import { logger } from '../../utils/logger.js';
@@ -20,7 +20,7 @@ export default {
     category: "moderation",
 
     async execute(interaction, config, client) {
-        const deferSuccess = await InteractionHelper.safeDefer(interaction);
+        const deferSuccess = await InteractionHelper.safeDefer(interaction, { flags: MessageFlags.Ephemeral });
         if (!deferSuccess) {
             logger.warn(`Warnings interaction defer failed`, {
                 userId: interaction.user.id,
@@ -38,6 +38,7 @@ export default {
 
         if (totalWarns === 0) {
             await InteractionHelper.safeEditReply(interaction, {
+                flags: MessageFlags.Ephemeral,
                 embeds: [
                     createEmbed({
                         title: `Warnings: ${target.tag}`,
@@ -93,6 +94,6 @@ export default {
             },
         });
 
-        await InteractionHelper.safeEditReply(interaction, { embeds: [embed], components: [actionRow] });
+        await InteractionHelper.safeEditReply(interaction, { flags: MessageFlags.Ephemeral, embeds: [embed], components: [actionRow] });
     },
 };

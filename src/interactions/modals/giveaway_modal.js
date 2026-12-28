@@ -5,20 +5,18 @@ import {
   ButtonStyle,
   MessageFlags,
 } from 'discord.js';
-import { parseDuration, endSimpleGiveaway } from '../../commands/Fun/giveaway.js';
+import { logger } from '../../utils/logger.js';
+import { parseDuration, endSimpleGiveaway, consumeDraft } from '../../commands/Fun/giveaway.js';
 
 export default {
   name: 'giveaway_modal',
 
   async execute(interaction) {
-    const meta = (interaction.customId.split(':')[1] || '').split('|');
-    const channelId = meta[0] || interaction.channelId;
-    const minLevel = meta[1] ? parseInt(meta[1], 10) : null;
-    const ageRoleId = meta[2] || null;
-    const rankRoleId = meta[3] || null;
-    const extraRoleId = meta[4] || null;
-    const mentionRoleId = meta[5] || null;
-    const mentionUserId = meta[6] || null;
+    const draft = consumeDraft(interaction);
+    if (!draft || !interaction.memberPermissions?.has('ManageGuild')) {
+      return interaction.reply({ content: 'Draft expired or permission missing. Run /giveaway again.', flags: MessageFlags.Ephemeral });
+    }
+    const { channelId, minLevel, ageRoleId, rankRoleId, extraRoleId, mentionRoleId, mentionUserId } = draft;
 
     const prize = interaction.fields.getTextInputValue('prize').trim();
     const durationRaw = interaction.fields.getTextInputValue('duration').trim();
@@ -37,15 +35,15 @@ export default {
 
     const winners = Math.min(20, Math.max(1, parseInt(winnersRaw, 10) || 1));
     const endsAt = Date.now() + durationMs;
-    const giveawayId = `${interaction.guildId}-${Date.now()}`;
+    const giveawayId = interaction.id;
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     const channel =
       interaction.guild.channels.cache.get(channelId) ||
-      (await interaction.guild.channels.fetch(channelId).catch(() => null)) ||
-      interaction.channel;
+      (await interaction.guild.channels.fetch(channelId).catch(() => null));
 
     if (!channel?.isTextBased?.()) {
-      return interaction.reply({ content: 'Invalid channel.', flags: MessageFlags.Ephemeral });
+      return interaction.editReply({ content: 'Invalid channel.' });
     }
 
     const reqLines = [];
@@ -83,7 +81,6 @@ ${reqLines.join('\n')}` : '\n_No special requirements_') +
         .setStyle(ButtonStyle.Primary),
     );
 
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const pingParts = [];
     if (mentionRoleId) pingParts.push(`<@&${mentionRoleId}>`);
     if (mentionUserId) pingParts.push(`<@${mentionUserId}>`);
@@ -121,14 +118,23 @@ ${reqLines.join('\n')}` : '\n_No special requirements_') +
       },
     };
 
-    await interaction.client.db.set(`giveaway:${giveawayId}`, record);
+    const client = interaction.client;
+    try {
+      const created = await client.db.updateAtomic('giveaway:' + giveawayId, current => current ? undefined : record);
+      if (!created) throw new Error('Duplicate giveaway');
+    } catch (error) {
+      await msg.delete().catch(() => {});
+      throw error;
+    }
 
-    // Node setTimeout max ~24.8 days; longer giveaways are ended by the periodic scanner
-    const MAX_TIMEOUT = 2147483647;
-    const wait = Math.max(0, Math.min(endsAt - Date.now(), MAX_TIMEOUT));
-    setTimeout(() => {
-      endSimpleGiveaway(interaction.client, giveawayId).catch(() => {});
-    }, wait);
+    // Longer durations are handled by the scanner without retaining a timer.
+    const wait = endsAt - Date.now();
+    if (wait <= 2_147_483_647) {
+      setTimeout(() => {
+        endSimpleGiveaway(client, giveawayId, true)
+          .catch(error => logger.warn('Giveaway timer failed', { code: error.code }));
+      }, Math.max(0, wait)).unref();
+    }
 
     return interaction.editReply({ content: `✅ Giveaway posted in ${channel}.` });
   },

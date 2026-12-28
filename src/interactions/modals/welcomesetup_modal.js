@@ -1,5 +1,5 @@
 import { MessageFlags } from 'discord.js';
-import { getWelcomeConfig, saveWelcomeConfig } from '../../utils/database.js';
+import { saveWelcomeConfig } from '../../utils/database.js';
 
 export default {
   name: 'welcomesetup_modal',
@@ -12,7 +12,7 @@ export default {
     const message = interaction.fields.getTextInputValue('message');
 
     const guildId = interaction.guild.id;
-    const config = (await getWelcomeConfig(interaction.client, guildId)) || {};
+    const config = {};
 
     if (type === 'welcome') {
       config.enabled = true;
@@ -33,7 +33,7 @@ export default {
       content:
         `✅ **${type === 'welcome' ? 'Welcome' : 'Goodbye'}** messages saved!\n` +
         `Channel: ${channelMention}\n\n` +
-        `**Preview:**\n${message}`,
+        `**Preview:**\n${message.slice(0, 1800)}`,
       flags: MessageFlags.Ephemeral,
     });
   },

@@ -1,3 +1,4 @@
+import { channelAllows } from '../utils/channelLocks.js';
 import { Events, MessageFlags } from 'discord.js';
 import { logger } from '../utils/logger.js';
 import { getGuildConfig } from '../services/config/guildConfig.js';
@@ -17,6 +18,8 @@ import { resolveSlashAccessKey } from '../utils/messageAdapter.js';
 import { ResponseCoordinator } from '../utils/responseCoordinator.js';
 import { enforceDefaultCommandPermissions } from '../utils/permissionGuard.js';
 import { getMaintenanceMessage } from '../services/runtimeSettings.js';
+
+const PRIVATE_DEFER = new Set(['ban', 'kick', 'setroles', 'usernotes', 'cases', 'warnings', 'birthday']);
 
 const COMMAND_ERROR_SUBTYPES = {
   warn: 'warn_failed',
@@ -128,6 +131,9 @@ export default {
               );
             }
 
+            if (PRIVATE_DEFER.has(interaction.commandName) &&
+                !await InteractionHelper.safeDefer(interaction, { flags: MessageFlags.Ephemeral })) return;
+
             const defaultCooldownSec =
               Number(botConfig.commands?.defaultCooldown) || 0;
             if (defaultCooldownSec > 0 && !isOwner(interaction.user.id)) {
@@ -184,11 +190,18 @@ export default {
             let guildConfig = null;
             // Owner recovery actions must still work when guild settings are unavailable.
             if (interaction.guild && !isProtectedCommand(interaction.commandName)) {
-              guildConfig = await getGuildConfig(
-                client,
-                interaction.guild.id,
-                interactionTraceContext,
-              );
+              const [allowed, settings] = await Promise.all([
+                channelAllows(client, interaction.guildId, interaction.channel ?? { id: interaction.channelId },
+                  interaction.member, interaction.commandName),
+                getGuildConfig(client, interaction.guild.id, interactionTraceContext),
+              ]);
+              if (!allowed) {
+                const content = 'This command is not allowed in this channel.';
+                if (interaction.deferred) await interaction.editReply({ content });
+                else await interaction.reply({ content, flags: MessageFlags.Ephemeral });
+                return;
+              }
+              guildConfig = settings;
               const accessKey = resolveSlashAccessKey(interaction);
               if (!isCommandEnabledInConfig(guildConfig, accessKey, command.category)) {
                 throw createError(

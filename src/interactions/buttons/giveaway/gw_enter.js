@@ -6,26 +6,24 @@ export default {
   async execute(interaction, client, args = []) {
     const giveawayId = args[0] || interaction.customId.split(':')[1];
     const key = `giveaway:${giveawayId}`;
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const g = await client.db.get(key, null);
 
-    if (!g || g.ended || g.isEnded) {
-      return interaction.reply({
+    if (!g || g.guildId !== interaction.guildId || g.ended || g.isEnded) {
+      return interaction.editReply({
         content: 'This giveaway has ended.',
-        flags: MessageFlags.Ephemeral,
       });
     }
 
     if (g.paused) {
-      return interaction.reply({
+      return interaction.editReply({
         content: 'Giveaway paused for editing. Try again shortly.',
-        flags: MessageFlags.Ephemeral,
       });
     }
 
     if (Date.now() >= g.endsAt) {
-      return interaction.reply({
+      return interaction.editReply({
         content: 'This giveaway has ended.',
-        flags: MessageFlags.Ephemeral,
       });
     }
 
@@ -35,9 +33,8 @@ export default {
     if (req.minLevel != null) {
       const data = await getUserLevelData(client, interaction.guildId, interaction.user.id);
       if ((data.level || 0) < req.minLevel) {
-        return interaction.reply({
+        return interaction.editReply({
           content: `You need **level ${req.minLevel}+** (you are ${data.level || 0}).`,
-          flags: MessageFlags.Ephemeral,
         });
       }
     }
@@ -48,28 +45,26 @@ export default {
       ['role', req.extraRoleId],
     ]) {
       if (roleId && !member.roles.cache.has(roleId)) {
-        return interaction.reply({
+        return interaction.editReply({
           content: `Missing required ${label}: <@&${roleId}>`,
-          flags: MessageFlags.Ephemeral,
         });
       }
     }
 
-    g.entrants = g.entrants || [];
-    if (g.entrants.includes(interaction.user.id)) {
-      return interaction.reply({
-        content: 'You are already entered.',
-        flags: MessageFlags.Ephemeral,
-      });
-    }
-
-    g.entrants.push(interaction.user.id);
-    g.participants = g.entrants;
-    await client.db.set(key, g);
-
-    return interaction.reply({
-      content: `You're in! (**${g.entrants.length}** entries)`,
-      flags: MessageFlags.Ephemeral,
+    let reason = 'This giveaway has ended or is paused.';
+    const result = await client.db.updateAtomic(key, current => {
+      if (!current || current.paused || current.ended || current.isEnded ||
+          current.guildId !== interaction.guildId || Date.now() >= current.endsAt) return;
+      const entrants = current.entrants ?? current.participants ?? [];
+      if (entrants.includes(interaction.user.id)) {
+        reason = 'You are already entered.';
+        return;
+      }
+      entrants.push(interaction.user.id);
+      return { ...current, entrants, participants: entrants };
+    });
+    return interaction.editReply({
+      content: result ? "You're in! (**" + result.entrants.length + "** entries)" : reason,
     });
   },
 };

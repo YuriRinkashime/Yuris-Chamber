@@ -1,8 +1,10 @@
+import { ExpiringMap } from './expiringMap.js';
 // rateLimiter.js
 
 import { logger } from './logger.js';
 
-const rateLimitStore = new Map();
+const rateLimitStore = new ExpiringMap(8192);
+setInterval(() => rateLimitStore.sweep(), 60_000).unref();
 
 export async function checkRateLimit(key, maxAttempts = 5, windowMs = 60000) {
   try {
@@ -12,6 +14,7 @@ export async function checkRateLimit(key, maxAttempts = 5, windowMs = 60000) {
     if (!entry || now - entry.windowStart > windowMs) {
       rateLimitStore.set(key, {
         count: 1,
+        expiresAt: now + windowMs,
         windowStart: now
       });
       return true;

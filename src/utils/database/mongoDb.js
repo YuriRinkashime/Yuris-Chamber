@@ -1,5 +1,6 @@
 import { MongoClient } from 'mongodb';
 import { logger } from '../logger.js';
+import { Mutex } from '../mutex.js';
 
 let client = null;
 let collection = null;
@@ -15,38 +16,59 @@ function ttlFor(key) {
   return DEFAULT_TTL_MS;
 }
 
-function cacheGet(key) {
-  const hit = cache.get(key);
-  if (!hit) return undefined;
-  if (Date.now() > hit.expiresAt) return { value: hit.value, stale: true };
-  return { value: hit.value, stale: false };
+function reportFailure(operation, error, level = 'error') {
+  const name = error?.name ?? 'UnknownError';
+  const code = error?.code;
+  logger[level]('MongoDB ' + operation + ' failed (' + name + ', ' + (code ?? 'unknown') + ')',
+    { operation, name, code });
 }
 
-function cacheSet(key, value, ttl = null) {
-  cache.set(key, {
-    value,
-    expiresAt: Date.now() + (ttl ?? ttlFor(key)),
+function requireCollection() {
+  if (!collection) throw new Error('MongoDB is not connected');
+  return collection;
+}
+
+// Serialize local cache publication with reads and invalidate ambiguous writes.
+function withKey(key, operation, task) {
+  const k = String(key);
+  return Mutex.runExclusive('mongo:' + k, async () => {
+    try {
+      return await task(k, requireCollection());
+    } catch (error) {
+      cache.delete(k);
+      reportFailure(operation, error);
+      throw error;
+    }
   });
-  if (cache.size > 4000) {
-    const k = cache.keys().next().value;
-    cache.delete(k);
-  }
 }
 
-function cacheDel(key) {
-  cache.delete(key);
+function publish(key, value, store) {
+  if (store !== collection) return;
+  cache.set(key, { value: structuredClone(value), expiresAt: Date.now() + ttlFor(key) });
+  if (cache.size > 1000) cache.delete(cache.keys().next().value);
 }
 
 class MongoKvStore {
   async connect() {
+    this.closed = false;
     const uri = process.env.MONGODB_URI;
     if (!uri) throw new Error('MONGODB_URI env var is missing');
 
     client = new MongoClient(uri, {
-      maxPoolSize: 15,
+      maxPoolSize: 5,
       serverSelectionTimeoutMS: 15_000,
       retryWrites: true,
     });
+    client.on('topologyDescriptionChanged', ({ previousDescription, newDescription }) => {
+      if (previousDescription.type !== newDescription.type) {
+        logger.info('MongoDB topology changed from ' + previousDescription.type + ' to ' + newDescription.type,
+          { from: previousDescription.type, to: newDescription.type });
+      }
+    });
+    client.on('serverHeartbeatFailed', ({ failure }) => {
+      reportFailure('heartbeat', failure, 'warn');
+    });
+    client.on('error', error => reportFailure('client', error));
     try {
       await client.connect();
       // Preserve database names embedded in existing connection strings.
@@ -57,12 +79,15 @@ class MongoKvStore {
       logger.info('MongoDB connected', { database: db.databaseName, collection: 'kv' });
       return true;
     } catch (error) {
+      reportFailure('connect', error);
       await this.close();
+      this.closed = false;
       throw error;
     }
   }
 
   async close() {
+    this.closed = true;
     const current = client;
     client = null;
     collection = null;
@@ -71,70 +96,102 @@ class MongoKvStore {
   }
 
   async get(key, defaultValue = null) {
-    const k = String(key);
-    const cached = cacheGet(k);
-    if (cached && !cached.stale) {
-      return cached.value !== undefined ? cached.value : defaultValue;
-    }
-    if (!collection) return defaultValue;
-
-    try {
-      const doc = await collection.findOne({ _id: k });
-      if (!doc || !('value' in doc)) {
-        cacheSet(k, defaultValue);
-        return defaultValue;
-      }
-      cacheSet(k, doc.value);
-      return doc.value;
-    } catch (error) {
-      logger.error(`Mongo get(${k}):`, error.message);
-      if (cached) return cached.value !== undefined ? cached.value : defaultValue;
-      return defaultValue;
-    }
+    // Direct probes after an intentional close have no data. The wrapper
+    // rejects application reads unless a store has been initialized.
+    if (this.closed) return null;
+    return withKey(key, 'get', async (k, store) => {
+      const hit = cache.get(k);
+      if (hit && hit.expiresAt > Date.now()) return structuredClone(hit.value);
+      cache.delete(k);
+      const doc = await store.findOne({ _id: k });
+      if (!doc) return structuredClone(defaultValue);
+      if (doc.value === undefined) throw new Error('Malformed database record');
+      publish(k, doc.value, store);
+      return structuredClone(doc.value);
+    });
   }
 
-  async set(key, value, _ttl = null) {
-    const k = String(key);
-    if (!collection) {
-      throw new Error('MongoDB not connected — cannot save ' + k);
-    }
-    await collection.updateOne(
-      { _id: k },
-      { $set: { value, updatedAt: Date.now() } },
-      { upsert: true },
-    );
-    cacheSet(k, value);
-    return true;
+  async set(key, value) {
+    const snapshot = structuredClone(value);
+    return withKey(key, 'set', async (k, store) => {
+      const result = await store.updateOne(
+        { _id: k }, { $set: { value: snapshot, updatedAt: Date.now() }, $inc: { revision: 1 } }, { upsert: true },
+      );
+      if (!result.acknowledged) throw new Error('Unacknowledged write');
+      publish(k, snapshot, store);
+      return true;
+    });
+  }
+
+  // Read the current revision directly. A transform may run again after a
+  // competing write, so it must be synchronous and free of external effects.
+  async updateAtomic(key, transform) {
+    return withKey(key, 'update', async (k, store) => {
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const doc = await store.findOne({ _id: k });
+        if (doc && doc.value === undefined) throw new Error('Malformed database record');
+        const value = transform(doc?.value ?? null);
+        if (value === undefined) {
+          cache.delete(k);
+          return null;
+        }
+        const snapshot = structuredClone(value);
+        try {
+          const result = await store.updateOne(
+            { _id: k, revision: doc?.revision ?? { $exists: false } },
+            { $set: { value: snapshot, updatedAt: Date.now() }, $inc: { revision: 1 } },
+            { upsert: !doc },
+          );
+          if (!result.acknowledged) throw new Error('Unacknowledged update');
+          if (!result.matchedCount && !result.upsertedCount) continue;
+          publish(k, snapshot, store);
+          return snapshot;
+        } catch (error) {
+          if (doc || error.code !== 11000) throw error;
+        }
+      }
+      throw new Error('Too many concurrent updates');
+    });
   }
 
   async delete(key) {
-    const k = String(key);
-    cacheDel(k);
-    if (!collection) return true;
-    await collection.deleteOne({ _id: k });
-    return true;
+    return withKey(key, 'delete', async (k, store) => {
+      const result = await store.deleteOne({ _id: k });
+      if (result.acknowledged === false) throw new Error('Unacknowledged delete');
+      cache.delete(k);
+      return true;
+    });
   }
 
   async list(prefix = '') {
-    if (!collection) return [];
     const p = String(prefix || '');
     const filter = p
       ? { _id: { $regex: `^${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}` } }
       : {};
-    const docs = await collection.find(filter).project({ _id: 1 }).toArray();
-    return docs.map((d) => d._id);
+    try {
+      const docs = await requireCollection().find(filter).project({ _id: 1 }).toArray();
+      return docs.map(d => d._id);
+    } catch (error) {
+      reportFailure('list', error);
+      throw error;
+    }
   }
 
   async exists(key) {
-    const v = await this.get(key, undefined);
+    const v = await this.get(key);
     return v !== undefined && v !== null;
   }
 
   async increment(key, amount = 1) {
-    const current = Number(await this.get(key, 0)) || 0;
-    const next = current + amount;
-    await this.set(key, next);
-    return next;
+    return withKey(key, 'increment', async (k, store) => {
+      const doc = await store.findOneAndUpdate(
+        { _id: k }, { $inc: { value: amount, revision: 1 }, $set: { updatedAt: Date.now() } },
+        { upsert: true, returnDocument: 'after' },
+      );
+      if (!Number.isFinite(doc?.value)) throw new Error('Invalid counter result');
+      publish(k, doc.value, store);
+      return doc.value;
+    });
   }
 
   async decrement(key, amount = 1) {
