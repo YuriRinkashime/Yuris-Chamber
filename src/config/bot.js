@@ -1,3 +1,5 @@
+import { booleanFlag, dynamicApiUrl, envFlag } from './env.js';
+
 export const botConfig = {
   // =========================
   // BOT PRESENCE (what users see under the bot name)
@@ -476,16 +478,16 @@ export function validateConfig() {
   if (!snowflake.test(env.CLIENT_ID || '')) errors.push('CLIENT_ID must be a Discord ID');
   if (env.TEST_GUILD_ID && !snowflake.test(env.TEST_GUILD_ID)) errors.push('Invalid TEST_GUILD_ID');
   if (getBotOwners().some(id => !snowflake.test(id))) errors.push('Invalid owner ID');
-  if (env.ALLOW_MEMORY_DB && !['0', '1'].includes(env.ALLOW_MEMORY_DB)) {
-    errors.push('ALLOW_MEMORY_DB must be 0 or 1');
-  }
-  if (!env.MONGODB_URI?.trim() && (env.ALLOW_MEMORY_DB !== '1' || env.NODE_ENV === 'production')) {
+  if (!env.MONGODB_URI?.trim() && (!envFlag(env.ALLOW_MEMORY_DB) || env.NODE_ENV === 'production')) {
     errors.push('MONGODB_URI is required unless development memory storage is enabled');
   }
   if (env.MONGODB_DB && !env.MONGODB_DB.trim()) errors.push('Invalid MONGODB_DB');
   if (env.PREFIX && !env.PREFIX.trim()) errors.push('PREFIX cannot be whitespace');
-  for (const key of ['LOG_TO_FILE', 'MAINTENANCE_MODE']) {
-    if (env[key] && !['true', 'false'].includes(env[key])) errors.push(key + ' must be true or false');
+  for (const key of ['ALLOW_MEMORY_DB', 'LOG_TO_FILE', 'MAINTENANCE_MODE', 'LAVALINK_SECURE']) {
+    if (env[key] && !booleanFlag.safeParse(env[key].trim()).success) errors.push(key + ' must be true, false, 1 or 0');
+  }
+  if (env.LAVALINK_DYNAMIC_API?.trim() && !dynamicApiUrl.safeParse(env.LAVALINK_DYNAMIC_API.trim()).success) {
+    errors.push('LAVALINK_DYNAMIC_API must be an HTTPS URL without embedded credentials');
   }
   if (env.MAINTENANCE_MESSAGE?.length > 500) errors.push('MAINTENANCE_MESSAGE exceeds 500 characters');
   return errors;

@@ -271,7 +271,8 @@ async function sendErrorResponse(interaction, embed, context = {}) {
 
         const useEphemeral = context.ephemeral !== false;
 
-        if (interaction.replied) {
+        // deferUpdate targets the source panel. Only deferReply sets ephemeral to a boolean.
+        if (interaction.replied || (interaction.deferred && interaction.message && interaction.ephemeral == null)) {
             // A visible reply already exists; don't overwrite it — follow up ephemerally.
             await interaction.followUp({ ...errorMessage, flags: MessageFlags.Ephemeral });
         } else if (interaction.deferred) {

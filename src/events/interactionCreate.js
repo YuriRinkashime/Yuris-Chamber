@@ -20,7 +20,10 @@ import { ResponseCoordinator } from '../utils/responseCoordinator.js';
 import { enforceDefaultCommandPermissions } from '../utils/permissionGuard.js';
 import { getMaintenanceMessage } from '../services/runtimeSettings.js';
 
-const PRIVATE_DEFER = new Set(['ban', 'kick', 'setroles', 'usernotes', 'cases', 'warnings', 'birthday']);
+const PRIVATE_DEFER = new Set([
+  'ban', 'kick', 'setroles', 'usernotes', 'cases', 'warnings', 'birthday',
+  'serveraudit', 'tempvc', 'ranklink', 'valostats', 'crosshair',
+]);
 
 const COMMAND_ERROR_SUBTYPES = {
   warn: 'warn_failed',

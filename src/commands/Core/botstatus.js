@@ -1,4 +1,4 @@
-import { SlashCommandBuilder, MessageFlags, EmbedBuilder } from 'discord.js';
+import { SlashCommandBuilder, MessageFlags } from 'discord.js';
 import {
   formatUptime,
   getBotStartedAt,
@@ -6,6 +6,70 @@ import {
   getMaintenanceMessage,
 } from '../../services/runtimeSettings.js';
 import { isOwner } from '../../config/bot.js';
+import {
+  buildV2Payload,
+  createContainer,
+  separator,
+  textDisplay,
+  truncateText,
+} from '../../utils/componentsV2.js';
+
+function resolveMongoStatus(client) {
+  const db = client?.db;
+  if (!db) return 'Unavailable';
+  if (typeof db.getStatus === 'function') {
+    const status = db.getStatus();
+    if (status?.connectionType === 'mongodb' && status.isAvailable) {
+      return 'Connected (MongoDB)';
+    }
+    if (status?.connectionType === 'memory') {
+      return status.degradedReason ? `Memory Fallback (${status.degradedReason})` : 'Memory Fallback';
+    }
+    return status?.isAvailable ? `Connected (${status.connectionType || 'unknown'})` : 'Disconnected';
+  }
+  if (typeof db.get === 'function') {
+    return 'Connected';
+  }
+  return 'Unavailable';
+}
+
+export function buildBotStatusPayload(client) {
+  const mem = process.memoryUsage();
+  const rssMb = (mem.rss / 1024 / 1024).toFixed(1);
+  const heapMb = (mem.heapUsed / 1024 / 1024).toFixed(1);
+  const musicSummary = client?.music?.getSummary?.() ?? null;
+  const lavalinkValue = musicSummary?.configured
+    ? `${musicSummary.connectedCount}/${musicSummary.totalCount} online (${musicSummary.activePlayers} players)`
+    : 'Not configured';
+  const maintenanceOn = isMaintenanceModeRuntime();
+  const maintenanceText = maintenanceOn
+    ? `**ON** — ${truncateText(getMaintenanceMessage(), 300)}`
+    : '**OFF**';
+
+  const container = createContainer({
+    accentColor: maintenanceOn ? 'danger' : 'success',
+    components: [
+      textDisplay(
+        `### Yuri's Chamber · Status\nOnline as **${client?.user?.tag || 'unknown'}** · Ping **${Math.round(client?.ws?.ping ?? 0)} ms** · Uptime **${formatUptime(Date.now() - getBotStartedAt())}**`,
+        300,
+      ),
+      separator(),
+      textDisplay(
+        [
+          `**Guilds:** ${client?.guilds?.cache?.size ?? 0} · **Commands:** ${client?.commands?.size || 0}`,
+          `**RAM:** ${rssMb} MB RSS (${heapMb} MB heap)`,
+          `**Mongo:** ${resolveMongoStatus(client)}`,
+          `**Lavalink:** ${lavalinkValue}`,
+        ].join('\n'),
+        600,
+      ),
+      separator(),
+      textDisplay(`**Maintenance:** ${maintenanceText}`, 400),
+    ],
+  });
+
+  return buildV2Payload(container, { ephemeral: true });
+}
 
 export default {
   data: new SlashCommandBuilder()
@@ -22,36 +86,6 @@ export default {
       });
     }
 
-    const client = interaction.client;
-    const mem = process.memoryUsage();
-    const musicSummary = client.music?.getSummary?.() ?? null;
-    const lavalinkValue = musicSummary?.configured
-      ? `${musicSummary.connectedCount}/${musicSummary.totalCount} online (${musicSummary.activePlayers} players)`
-      : 'Not configured';
-    const embed = new EmbedBuilder()
-      .setTitle("Yuri's Chamber · Status")
-      .setColor(isMaintenanceModeRuntime() ? 0xed4245 : 0x57f287)
-      .addFields(
-        { name: 'Online as', value: client.user?.tag || 'unknown', inline: true },
-        { name: 'Uptime', value: formatUptime(Date.now() - getBotStartedAt()), inline: true },
-        { name: 'Ping', value: `${Math.round(client.ws.ping)} ms`, inline: true },
-        { name: 'Guilds', value: String(client.guilds.cache.size), inline: true },
-        { name: 'Commands', value: String(client.commands?.size || 0), inline: true },
-        {
-          name: 'Memory',
-          value: `${(mem.rss / 1024 / 1024).toFixed(1)} MB`,
-          inline: true,
-        },
-        { name: 'Lavalink', value: lavalinkValue, inline: true },
-        {
-          name: 'Maintenance',
-          value: isMaintenanceModeRuntime()
-            ? `**ON**\n${getMaintenanceMessage()}`
-            : '**OFF**',
-        },
-      )
-      .setTimestamp();
-
-    return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+    return interaction.reply(buildBotStatusPayload(interaction.client));
   },
 };

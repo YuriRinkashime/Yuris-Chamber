@@ -6,10 +6,17 @@ import {
     ButtonStyle,
 } from "discord.js";
 import { InteractionHelper } from '../../utils/interactionHelper.js';
-import { createEmbed } from "../../utils/embeds.js";
+import { createSelectMenu } from "../../utils/components.js";
 import {
-    createSelectMenu,
-} from "../../utils/components.js";
+    buildV2Payload,
+    createContainer,
+    isValidHttpsUrl,
+    section,
+    separator,
+    textDisplay,
+    thumbnail,
+    truncateText,
+} from "../../utils/componentsV2.js";
 import fs from "fs/promises";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -25,6 +32,8 @@ const HELP_MENU_TIMEOUT_MS = 5 * 60 * 1000;
 const CATEGORY_ICONS = {
     Core: "ℹ️",
     Music: "🎵",
+    Utility: "🔧",
+    Valorant: "🎯",
     Moderation: "🛡️",
     Welcome: "👋",
     Giveaway: "🎉",
@@ -41,7 +50,7 @@ function formatCategoryName(rawCategory) {
         .replace(/\b\w/g, (char) => char.toUpperCase());
 }
 
-export async function createInitialHelpMenu(client) {
+export async function createInitialHelpMenu(client, { edit = false } = {}) {
     const commandsPath = path.join(__dirname, "../../commands");
     const categoryDirs = (
         await fs.readdir(commandsPath, { withFileTypes: true })
@@ -52,65 +61,56 @@ export async function createInitialHelpMenu(client) {
 
     const options = [
         {
-            label: "📋 All Commands",
-            description: "Browse every available command in a single list",
+            label: truncateText("📋 All Commands", 45),
+            description: truncateText("Browse every available command in a single list", 100),
             value: ALL_COMMANDS_ID,
         },
-        ...categoryDirs.map((category) => {
+        ...categoryDirs.slice(0, 24).map((category) => {
             const categoryName = formatCategoryName(category);
             const icon = CATEGORY_ICONS[categoryName] || "🔍";
             return {
-                label: `${icon} ${categoryName}`,
-                description: `View commands in the ${categoryName} category`,
+                label: truncateText(`${icon} ${categoryName}`, 45),
+                description: truncateText(`View commands in the ${categoryName} category`, 100),
                 value: category,
             };
         }),
     ];
 
-        const botName = client?.user?.username || "Bot";
-    const embed = createEmbed({
-        title: `📖 ${botName} Help`,
-        description: "Commands for BANORANT · verify, ranks, birthday, and more.",
-        color: 'primary',
-        thumbnail: client.user?.displayAvatarURL?.({ size: 1024 }),
-        fields: [
-            {
-                name: 'Getting Started (BANORANT)',
-                value: [
-                    '**1. Verify** — Go to `#verify` and complete Age → Gender → Rank.',
-                    '**2. Birthday** — Use `/birthday set` in `#setupyour-birthday`.',
-                    '**3. Rank** — Use `/rankupdate` in `#rank-update`.',
-                ].join('\n'),
-                inline: false,
-            },
-            {
-                name: 'Useful commands',
-                value: [
-                    '`/help` — This menu',
-                    '`/birthday set|view|remove` — Birthday & age roles',
-                    '`/rankupdate` — Change Valorant rank role',
-                    '`/ping` — Bot latency',
-                ].join('\n'),
-                inline: false,
-            },
-            {
-                name: 'Staff',
-                value: [
-                    '`/setroles` — Create rank roles',
-                    '`/roleinfo` — User / role IDs',
-                    '`/deleterole` — Delete a role',
-                    '`/channellock` — Lock channel to specific commands',
-                ].join('\n'),
-                inline: false,
-            },
-        ],
-    });
+    const botName = client?.user?.username || "Bot";
+    const avatarUrl = client?.user?.displayAvatarURL?.({ size: 256 });
+    const headerText = `### 📖 ${botName} Help\nCommands for BANORANT · verify, ranks, birthday, and more.`;
+    const headerBlock = isValidHttpsUrl(avatarUrl)
+        ? section([headerText], thumbnail(avatarUrl, botName))
+        : textDisplay(headerText, 300);
 
-    embed.setFooter({
-        text: "Made by Yuri Rinkashime",
-    });
-    embed.setTimestamp();
-    embed.setTimestamp();
+    const gettingStartedBlock = textDisplay(
+        [
+            '**Getting Started (BANORANT)**',
+            '**1. Verify** — Go to `#verify` and complete Age → Gender → Rank.',
+            '**2. Birthday** — Use `/birthday set` in `#setupyour-birthday`.',
+            '**3. Rank** — Use `/rankupdate` in `#rank-update`.',
+        ].join('\n'),
+        600,
+    );
+
+    const commandsBlock = textDisplay(
+        [
+            '**Useful Commands**',
+            '`/help` — This menu',
+            '`/birthday set|view|remove` — Birthday & age roles',
+            '`/rankupdate` — Change Valorant rank role',
+            '`/ranklink link` and `/ranklink sync` — Link a Riot ID and refresh your role',
+            '`/valostats` — Rank and recent matches',
+            '`/crosshair` — Save and copy crosshairs',
+            '`/tempvc` — Manage your squad room',
+            '`/leaderboard` — Server XP standings',
+            '`/ping` — Bot latency',
+            '',
+            '**Staff**',
+            '`/setroles` · `/serveraudit` · `/tempvc setup` · `/roleinfo` · `/deleterole` · `/channellock`',
+        ].join('\n'),
+        1500,
+    );
 
     const bugReportButton = new ButtonBuilder()
         .setCustomId(BUG_REPORT_BUTTON_ID)
@@ -133,10 +133,21 @@ export async function createInitialHelpMenu(client) {
         supportButton,
     ]);
 
-    return {
-        embeds: [embed],
-        components: [buttonRow, selectRow],
-    };
+    const container = createContainer({
+        accentColor: 'yuri',
+        components: [
+            headerBlock,
+            separator(),
+            gettingStartedBlock,
+            commandsBlock,
+            separator(),
+            buttonRow,
+            selectRow,
+            textDisplay('-# Made by Yuri Rinkashime', 100),
+        ],
+    });
+
+    return buildV2Payload(container, { edit });
 }
 
 export default {
@@ -146,15 +157,11 @@ export default {
         .setDescription("Displays the help menu with all available commands"),
 
     async execute(interaction, guildConfig, client) {
-        
-        await InteractionHelper.safeDefer(interaction);
-        
-        const { embeds, components } = await createInitialHelpMenu(client);
+        if (!await InteractionHelper.safeDefer(interaction)) return;
 
-        await InteractionHelper.safeEditReply(interaction, {
-            embeds,
-            components,
-        });
+        const payload = await createInitialHelpMenu(client);
+
+        if (!await InteractionHelper.safeEditReply(interaction, payload)) return;
 
         setTimeout(async () => {
             try {
@@ -162,19 +169,20 @@ export default {
                     return;
                 }
 
-                const closedEmbed = createEmbed({
-                    title: "Help menu closed",
-                    description: "Help menu has been closed, use /help again.",
-                    color: "secondary",
+                const closedContainer = createContainer({
+                    accentColor: 'muted',
+                    components: [
+                        textDisplay('### Help Menu Closed\nHelp menu has been closed. Use `/help` again.', 300),
+                    ],
                 });
 
-                await InteractionHelper.safeEditReply(interaction, {
-                    embeds: [closedEmbed],
-                    components: [],
-                });
+                await InteractionHelper.safeEditReply(
+                    interaction,
+                    buildV2Payload(closedContainer, { edit: true }),
+                );
             } catch (error) {
                 logger.debug('Help menu close edit failed (interaction may have expired):', error?.message);
             }
-        }, HELP_MENU_TIMEOUT_MS);
+        }, HELP_MENU_TIMEOUT_MS).unref?.();
     },
 };

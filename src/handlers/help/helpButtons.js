@@ -1,8 +1,13 @@
-import { createEmbed } from '../../utils/embeds.js';
 import { createAllCommandsMenu } from './helpSelectMenus.js';
 import { createInitialHelpMenu } from '../../commands/Core/help.js';
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import { logger } from '../../utils/logger.js';
+import {
+    buildV2Payload,
+    createContainer,
+    separator,
+    textDisplay,
+} from '../../utils/componentsV2.js';
 
 const BACK_BUTTON_ID = "help-back-to-main";
 const PAGINATION_PREFIX = "help-page";
@@ -16,11 +21,8 @@ export const helpBackButton = {
                 await interaction.deferUpdate();
             }
 
-            const { embeds, components } = await createInitialHelpMenu(client);
-            await interaction.editReply({
-                embeds,
-                components,
-            });
+            const payload = await createInitialHelpMenu(client, { edit: true });
+            await interaction.editReply(payload);
         } catch (error) {
             if (error?.code === 40060 || error?.code === 10062) {
                 logger.warn('Help back button interaction already acknowledged or expired.', {
@@ -39,7 +41,7 @@ export const helpBackButton = {
 
 export const helpBugReportButton = {
     name: BUG_REPORT_BUTTON_ID,
-    async execute(interaction, client) {
+    async execute(interaction) {
         const githubButton = new ButtonBuilder()
             .setLabel('🐛 Report Bug on GitHub')
             .setStyle(ButtonStyle.Link)
@@ -47,44 +49,54 @@ export const helpBugReportButton = {
 
         const bugRow = new ActionRowBuilder().addComponents(githubButton);
 
-        const bugReportEmbed = createEmbed({
-            title: '🐛 Bug Report',
-            description: 'Found a bug? Please report it on our GitHub Issues page!\n\n' +
-                '**When reporting a bug, please include:**\n' +
-                '• 📝 Detailed description of the issue\n' +
-                '• 📋 Steps to reproduce the problem\n' +
-                '• 📸 Screenshots if applicable\n' +
-                '• 💻 Your bot version and environment\n\n' +
-                'This helps us fix issues faster and more effectively!',
-            color: 'error'
+        const bugContainer = createContainer({
+            accentColor: 'danger',
+            components: [
+                textDisplay(
+                    [
+                        '### 🐛 Bug Report',
+                        'Found a bug? Please report it on our GitHub Issues page!',
+                        '',
+                        '**When reporting a bug, please include:**',
+                        '• Detailed description of the issue',
+                        '• Steps to reproduce the problem',
+                        '• Screenshots if applicable',
+                        '• Your bot version and environment',
+                    ].join('\n'),
+                    900,
+                ),
+                separator(),
+                bugRow,
+                textDisplay('-# YurisChamber Bug Reporting System', 100),
+            ],
         });
-        bugReportEmbed.setFooter({
-            text: 'YurisChamber Bug Reporting System',
-            iconURL: client.user.displayAvatarURL()
-        });
-        bugReportEmbed.setTimestamp();
 
-        await interaction.reply({
-            embeds: [bugReportEmbed],
-            components: [bugRow],
-            flags: MessageFlags.Ephemeral
-        });
+        await interaction.reply(buildV2Payload(bugContainer, { ephemeral: true }));
     },
 };
 
-function getPaginationInfo(components) {
-    for (const row of components || []) {
-        for (const component of row.components || []) {
-            if (component.customId === `${PAGINATION_PREFIX}_page`) {
-                const label = component.label || '';
-                const match = label.match(/Page\s+(\d+)\s+of\s+(\d+)/i);
-                if (match) {
-                    return {
-                        currentPage: Number(match[1]),
-                        totalPages: Number(match[2]),
-                    };
-                }
+export function getPaginationInfo(components) {
+    const stack = Array.isArray(components) ? [...components] : [];
+
+    while (stack.length > 0) {
+        const raw = stack.shift();
+        const node = typeof raw?.toJSON === 'function' ? raw.toJSON() : raw;
+        if (!node || typeof node !== 'object') continue;
+
+        const customId = node.customId ?? node.custom_id;
+        if (customId === `${PAGINATION_PREFIX}_page`) {
+            const label = node.label || '';
+            const match = label.match(/Page\s+(\d+)\s+of\s+(\d+)/i);
+            if (match) {
+                return {
+                    currentPage: Number(match[1]),
+                    totalPages: Number(match[2]),
+                };
             }
+        }
+
+        if (Array.isArray(node.components)) {
+            stack.push(...node.components);
         }
     }
 
@@ -120,8 +132,8 @@ export const helpPaginationButton = {
                     break;
             }
 
-            const { embeds, components } = await createAllCommandsMenu(nextPage, client);
-            await interaction.editReply({ embeds, components });
+            const { components, flags } = await createAllCommandsMenu(nextPage, client, { edit: true });
+            await interaction.editReply({ components, flags });
         } catch (error) {
             if (error?.code === 40060 || error?.code === 10062) {
                 logger.warn('Help pagination interaction already acknowledged or expired.', {

@@ -141,7 +141,6 @@ test('Deleted files, stale references and forbidden lockfile packages are absent
     'utils/logBuffer.js',
     'commands/Core/modules/commands_dashboard.js',
     'commands/valorant/login.js',
-    'commands/valorant/valostats.js',
     'config/database/postgres.js',
     'config/database/schemaVersion.js',
     'events/channelDelete.js',

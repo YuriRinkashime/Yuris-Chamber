@@ -1,3 +1,4 @@
+import { envFlag } from '../../config/env.js';
 import { MemoryStorage } from '../memoryStorage.js';
 import { mongoDb } from './mongoDb.js';
 import { logger } from '../logger.js';
@@ -21,7 +22,7 @@ class DatabaseWrapper {
 
     const uri = process.env.MONGODB_URI;
     if (!uri) {
-      const allowMem = process.env.ALLOW_MEMORY_DB === '1';
+      const allowMem = envFlag(process.env.ALLOW_MEMORY_DB) && process.env.NODE_ENV !== 'production';
       if (!allowMem) {
         throw new Error(
           'MONGODB_URI is missing. Refusing memory DB (would reset levels on restart).',
