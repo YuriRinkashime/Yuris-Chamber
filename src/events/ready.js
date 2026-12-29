@@ -2,6 +2,7 @@ import { Events } from "discord.js";
 import { logger, startupLog } from "../utils/logger.js";
 import config from "../config/application.js";
 import { reconcileLevelRoles } from "../services/leveling/levelRoleSyncService.js";
+import { restoreTempVcs } from "../services/tempVcService.js";
 
 export default {
   name: Events.ClientReady,
@@ -44,6 +45,7 @@ export default {
       startupLog(`Serving ${client.guilds.cache.size} guild(s)`);
       startupLog(`Loaded ${client.commands.size} commands`);
 
+      await restoreTempVcs(client);
       const levelRoleSummary = await reconcileLevelRoles(client);
       startupLog(
         `Level role sync: scanned ${levelRoleSummary.scannedGuilds} guilds, pruned ${levelRoleSummary.prunedRewardEntries} stale rewards, re-awarded ${levelRoleSummary.rolesReAwarded} roles, errors ${levelRoleSummary.errors}`

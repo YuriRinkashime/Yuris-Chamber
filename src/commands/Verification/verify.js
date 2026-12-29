@@ -13,6 +13,7 @@ import {
   resetVerifyConfig,
   slugValue,
 } from '../../services/verifyConfig.js';
+import { patchGuildConfig } from '../../services/config/guildConfig.js';
 
 function ageMenu(config) {
   return new ActionRowBuilder().addComponents(
@@ -216,9 +217,12 @@ export default {
       .setFooter({ text: "Yuri's Chamber · BANORANT CAFE" })
       .setTimestamp();
 
-    await channel.send({
+    const panel = await channel.send({
       embeds: [embed],
       components: [ageMenu(cfg)],
+    });
+    await patchGuildConfig(client, guildId, {
+      verification: { enabled: true, channelId: channel.id, messageId: panel.id },
     });
 
     return interaction.reply({

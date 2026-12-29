@@ -4,6 +4,10 @@
  */
 
 export const getGuildConfigKey = (guildId) => `guild:${guildId}:config`;
+export const getRankLinkKey = (guildId, userId) => `guild:${guildId}:riot:${userId}`;
+export const getRankSyncKey = userId => `rankSync:${userId}`;
+export const getCrosshairKey = (guildId, userId, scope) =>
+    scope === 'server' ? `guild:${guildId}:crosshairs` : `user:${userId}:crosshairs`;
 export const getGuildBirthdaysKey = (guildId) => `guild:${guildId}:birthdays`;
 export const getBirthdayLeftBackupKey = (guildId) => `guild:${guildId}:birthdays:left`;
 export const getBirthdayTrackingKey = (guildId) => `guild:${guildId}:birthdays:tracking`;
