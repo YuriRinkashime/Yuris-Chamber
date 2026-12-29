@@ -353,7 +353,7 @@ test('Sprint 4C | all 7 upgraded panels serialize cleanly with V2 limits, accent
     user: { username: 'Yuri', displayAvatarURL: () => 'https://cdn.discordapp.com/avatars/1/abc.png' },
   };
   await loadCommands(helpClient);
-  assert.equal(helpClient.commands.size, 63);
+  assert.equal(helpClient.commands.size, 64);
   helpClient.application = {
     commands: { fetch: async () => [...helpClient.commands.keys()].map((name) => ({ name, id: '123456789012345678' })) },
   };

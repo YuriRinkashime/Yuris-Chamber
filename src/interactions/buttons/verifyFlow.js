@@ -170,9 +170,15 @@ export default [
             ? 'Verification incomplete. Some roles may have been assigned. Please contact staff.'
             : 'Role assignment failed. Please contact staff.');
         }
+        const linkRiotRow = new ActionRowBuilder().addComponents(
+          new ButtonBuilder()
+            .setCustomId('ranklink:open_modal')
+            .setLabel('Link Riot ID')
+            .setStyle(ButtonStyle.Primary),
+        );
         await interaction.editReply({
           content: `🎉 **You are verified!**\n\n${summary(state)}\n\nWelcome to **BANORANT CAFE** 🎮`,
-          components: [],
+          components: [linkRiotRow],
         });
         await interaction
           .followUp({

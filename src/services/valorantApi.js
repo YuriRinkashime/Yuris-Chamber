@@ -6,7 +6,13 @@ const MINUTE = 60_000;
 const encode = encodeURIComponent;
 const PNG_SIGNATURE = Buffer.from('89504e470d0a1a0a', 'hex');
 
-export class ValorantError extends Error {}
+export class ValorantError extends Error {
+  constructor(message, { status = null, rateLimited = false } = {}) {
+    super(message);
+    this.status = status;
+    this.rateLimited = Boolean(rateLimited || status === 429);
+  }
+}
 
 function readTeamValue(teams, key) {
   if (!teams || typeof teams !== 'object' || !key) return undefined;
@@ -121,7 +127,12 @@ export function createValorantApi({ key, region = 'ap', fetchImpl = globalThis.f
     const now = Date.now();
     while (starts.length && starts[0] <= now - MINUTE) starts.shift();
     const retryAt = Math.max(blockedUntil, starts.length >= 24 ? starts[0] + MINUTE : 0);
-    if (retryAt > now) throw new ValorantError(`VALORANT rate limit. Retry in ${Math.ceil((retryAt - now) / 1000)}s.`);
+    if (retryAt > now) {
+      throw new ValorantError(
+        `VALORANT rate limit. Retry in ${Math.ceil((retryAt - now) / 1000)}s.`,
+        { status: 429, rateLimited: true },
+      );
+    }
     starts.push(now);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 6000);
@@ -129,7 +140,9 @@ export function createValorantApi({ key, region = 'ap', fetchImpl = globalThis.f
       const response = await fetchImpl(`https://api.henrikdev.xyz/valorant/${path}`, {
         headers: { Authorization: key }, signal: controller.signal, redirect: 'error',
       });
-      if (response.status === 404) throw new ValorantError('No VALORANT data found. Check your Riot ID, region and platform.');
+      if (response.status === 404) {
+        throw new ValorantError('No VALORANT data found. Check your Riot ID, region and platform.', { status: 404 });
+      }
       if (response.status === 429) {
         const received = Date.now();
         const retry = response.headers.get('Retry-After');
@@ -140,11 +153,11 @@ export function createValorantApi({ key, region = 'ap', fetchImpl = globalThis.f
         // Concurrent 429s may arrive out of order. Keep the longest outstanding cooldown.
         blockedUntil = Math.max(blockedUntil, received + (Number.isFinite(delay) && delay > 0 ? delay : MINUTE));
         const seconds = Math.ceil((blockedUntil - received) / 1000);
-        throw new ValorantError(`VALORANT rate limit. Retry in ${seconds}s.`);
+        throw new ValorantError(`VALORANT rate limit. Retry in ${seconds}s.`, { status: 429, rateLimited: true });
       }
       if (!response.ok) throw new ValorantError(response.status >= 500
         ? 'VALORANT service temporarily unavailable. Try again later.'
-        : 'VALORANT request rejected. Check the input or ask an admin to check the API key.');
+        : 'VALORANT request rejected. Check the input or ask an admin to check the API key.', { status: response.status });
       return await readBody(response, png, path.startsWith('v1/by-puuid/stored-matches/'));
     } catch (error) {
       controller.abort();

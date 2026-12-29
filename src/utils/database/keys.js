@@ -4,7 +4,10 @@
  */
 
 export const getGuildConfigKey = (guildId) => `guild:${guildId}:config`;
+export const getChannelRulesKey = (guildId) => `guild:${guildId}:channelRules`;
 export const getRankLinkKey = (guildId, userId) => `guild:${guildId}:riot:${userId}`;
+export const getRankLinkPrefix = (guildId) => `guild:${guildId}:riot:`;
+export const getRankAutoSyncConfigKey = (guildId) => `guild:${guildId}:rankAutoSync`;
 export const getRankSyncKey = userId => `rankSync:${userId}`;
 export const getCrosshairKey = (guildId, userId, scope) =>
     scope === 'server' ? `guild:${guildId}:crosshairs` : `user:${userId}:crosshairs`;

@@ -1,5 +1,6 @@
 import { prepareMusicCommand } from '../music/helpers.js';
 import { channelAllows } from '../utils/channelLocks.js';
+import { checkChannelRules } from '../services/channelRules.js';
 import { Events, MessageFlags } from 'discord.js';
 import { logger } from '../utils/logger.js';
 import { getGuildConfig } from '../services/config/guildConfig.js';
@@ -22,7 +23,7 @@ import { getMaintenanceMessage } from '../services/runtimeSettings.js';
 
 const PRIVATE_DEFER = new Set([
   'ban', 'kick', 'setroles', 'usernotes', 'cases', 'warnings', 'birthday',
-  'serveraudit', 'tempvc', 'ranklink', 'valostats', 'crosshair',
+  'serveraudit', 'tempvc', 'ranklink', 'valostats', 'crosshair', 'channelrules',
 ]);
 
 const COMMAND_ERROR_SUBTYPES = {
@@ -161,6 +162,20 @@ export default {
                   interactionTraceContext,
                 ),
               );
+            }
+
+            // Enforce channel rules before any deferReply() (especially public Music defers)
+            // so blocked commands always get a clean ephemeral redirect with no public "thinking..." flash.
+            if (interaction.guild && !isProtectedCommand(interaction.commandName)) {
+              const ruleCheck = await checkChannelRules(client, interaction, command);
+              if (!ruleCheck.allowed) {
+                await interaction.reply({
+                  content: ruleCheck.message,
+                  flags: MessageFlags.Ephemeral,
+                  allowedMentions: { parse: [] },
+                });
+                return;
+              }
             }
 
             if (command.category === 'Music' && !await prepareMusicCommand(interaction)) return;
