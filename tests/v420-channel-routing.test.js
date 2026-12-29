@@ -1,6 +1,7 @@
 import test, { after, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ChannelType,
   Client,
   Collection,
   ComponentType,
@@ -797,12 +798,17 @@ test('v4.2.0 | background rank auto-sync enforces batch cap (4/tick), 6h freshne
   await firstRun;
 
   // 5. YurisChamber.setupCronJobs registers rank_auto_sync every 15 minutes with noOverlap: true
+  //    and shutdown() stops every scheduled cron task cleanly.
   const scheduled = [];
+  let stoppedCount = 0;
   t.mock.method(cron, 'schedule', (expr, fn, opts) => {
-    scheduled.push({ expr, opts });
-    return { stop: () => {} };
+    const task = { expr, opts, stop: () => { stoppedCount += 1; } };
+    scheduled.push(task);
+    return task;
   });
   const bot = new YurisChamber({ exit: () => {} });
+  bot.destroy = async () => {};
+  bot.db = { close: async () => {} };
   bot.setupCronJobs();
   assert.ok(
     scheduled.some((entry) => entry.expr === '*/15 * * * *' && entry.opts?.noOverlap === true),
@@ -810,4 +816,264 @@ test('v4.2.0 | background rank auto-sync enforces batch cap (4/tick), 6h freshne
   );
   // Count how many 15-min cron jobs exist (birthday_check + rank_auto_sync = 2)
   assert.equal(scheduled.filter((entry) => entry.expr === '*/15 * * * *').length, 2);
+  await bot.shutdown('TEST');
+  assert.equal(stoppedCount, scheduled.length, 'Every scheduled cron job must stop during shutdown');
+});
+
+test('v4.2.0 | regressions: blocked Music command never defers publicly, partial/thread channels handled safely, autocomplete routes cleanly, and auto-sync caps failed API attempts + respects manual syncs', async () => {
+  const db = new MemoryStorage();
+  const channels = new Collection([
+    ['ch-general', { id: 'ch-general', name: 'general', isVoiceBased: () => false, isThread: () => false }],
+    ['ch-music', { id: 'ch-music', name: 'music-requests', isVoiceBased: () => false, isThread: () => false }],
+    ['ch-valo', { id: 'ch-valo', name: 'valorant', isVoiceBased: () => false, isThread: () => false }],
+    ['ch-vc', { id: 'ch-vc', name: 'Squad VC 1', isVoiceBased: () => true, isThread: () => false }],
+  ]);
+  const guild = {
+    id: 'guild-reg',
+    name: 'BANORANT PH',
+    ownerId: 'guild-owner',
+    channels: { cache: channels },
+    members: { me: { id: 'bot', permissions: perms(P.Administrator) } },
+  };
+  const client = {
+    db,
+    cooldowns: new Map(),
+    buttons: new Map(),
+    selectMenus: new Map(),
+    modals: new Map(),
+    guilds: { cache: new Collection([[guild.id, guild]]) },
+    music: { configured: true, useable: true, getPlayer: () => null },
+  };
+  await loadCommands(client);
+
+  await addCategoryChannelRule(client, guild.id, 'music', 'ch-music');
+  await addCategoryChannelRule(client, guild.id, 'valorant', 'ch-valo');
+
+  const regularMember = { id: 'user-reg', permissions: perms(), roles: { cache: new Collection() } };
+
+  // 1. Blocked public-deferred Music command (/play) must reply ephemerally BEFORE any deferReply()
+  const playCalls = [];
+  const blockedPlay = {
+    client,
+    guild,
+    guildId: guild.id,
+    channelId: 'ch-general',
+    channel: channels.get('ch-general'),
+    id: 'int-play-blocked',
+    commandName: 'play',
+    createdTimestamp: Date.now(),
+    user: { id: 'user-reg', tag: 'Player#0001' },
+    member: regularMember,
+    memberPermissions: perms(),
+    options: { data: [], getString: () => 'lofi beats', getSubcommand: () => null },
+    isAutocomplete: () => false,
+    isChatInputCommand: () => true,
+    isButton: () => false,
+    isStringSelectMenu: () => false,
+    isModalSubmit: () => false,
+    async deferReply(p) { playCalls.push(['deferReply', p]); this.deferred = true; },
+    async reply(p) { playCalls.push(['reply', p]); this.replied = true; return p; },
+    async editReply(p) { playCalls.push(['editReply', p]); return p; },
+    async deleteReply() { playCalls.push(['deleteReply']); },
+    async followUp(p) { playCalls.push(['followUp', p]); return p; },
+  };
+  await interactionCreate.execute(blockedPlay, client);
+  assert.equal(playCalls.length, 1);
+  assert.equal(playCalls[0][0], 'reply', 'Must reply directly without any public deferReply()');
+  assert.equal(playCalls[0][1].flags, MessageFlags.Ephemeral);
+  assert.match(playCalls[0][1].content, /<#ch-music>/);
+
+  // 2. /channelrules autocomplete routes cleanly through interactionCreate within 2.4s timeout
+  const responded = [];
+  const autoInteraction = {
+    client,
+    guild,
+    guildId: guild.id,
+    id: 'int-auto-cr',
+    commandName: 'channelrules',
+    createdTimestamp: Date.now(),
+    user: { id: 'admin-1', tag: 'Admin#0001' },
+    options: { getFocused: () => 'rank' },
+    isAutocomplete: () => true,
+    isChatInputCommand: () => false,
+    isButton: () => false,
+    isStringSelectMenu: () => false,
+    isModalSubmit: () => false,
+    async respond(list) { responded.push(list); this.responded = true; },
+  };
+  await interactionCreate.execute(autoInteraction, client);
+  assert.equal(responded.length, 1);
+  assert.ok(responded[0].some((choice) => choice.value === 'ranklink'));
+  assert.ok(responded[0].length <= 25);
+
+  // 3. Partial voice channels, unknown partials, and threads never crash allowMusicInVoiceChats or parent resolution
+  const rules = await getChannelRules(client, guild.id);
+  const playCmd = client.commands.get('play');
+  const lfgCmd = client.commands.get('lfg');
+
+  // Partial voice channel resolved via guild.channels.cache
+  const cachedPartialVc = evaluateChannelRule({
+    interaction: {
+      commandName: 'play',
+      user: { id: 'user-reg' },
+      member: regularMember,
+      channelId: 'ch-vc',
+      channel: { id: 'ch-vc', partial: true },
+      guild,
+    },
+    command: playCmd,
+    rules,
+  });
+  assert.equal(cachedPartialVc.allowed, true);
+  assert.equal(cachedPartialVc.reason, 'voice_music_allowed');
+
+  // Uncached partial voice channel with only ChannelType.GuildVoice (no isVoiceBased helper)
+  const rawPartialVc = evaluateChannelRule({
+    interaction: {
+      commandName: 'play',
+      user: { id: 'user-reg' },
+      member: regularMember,
+      channelId: 'ch-vc-uncached',
+      channel: { id: 'ch-vc-uncached', partial: true, type: ChannelType.GuildVoice },
+      guild,
+    },
+    command: playCmd,
+    rules,
+  });
+  assert.equal(rawPartialVc.allowed, true);
+  assert.equal(rawPartialVc.reason, 'voice_music_allowed');
+
+  // Uncached unknown partial (no type, no methods) fails closed cleanly without throwing
+  const unknownPartial = evaluateChannelRule({
+    interaction: {
+      commandName: 'play',
+      user: { id: 'user-reg' },
+      member: regularMember,
+      channelId: 'ch-unknown-partial',
+      channel: { id: 'ch-unknown-partial', partial: true },
+      guild,
+    },
+    command: playCmd,
+    rules,
+  });
+  assert.equal(unknownPartial.allowed, false);
+  assert.match(unknownPartial.message, /<#ch-music>/);
+
+  // Partial thread inside an allowed parent channel inherits parent channel allowance without crashing
+  const partialThread = evaluateChannelRule({
+    interaction: {
+      commandName: 'lfg',
+      user: { id: 'user-reg' },
+      member: regularMember,
+      channelId: 'th-valo-1',
+      channel: { id: 'th-valo-1', partial: true, type: ChannelType.PublicThread, parentId: 'ch-valo' },
+      guild,
+    },
+    command: lfgCmd,
+    rules,
+  });
+  assert.equal(partialThread.allowed, true);
+  assert.equal(partialThread.reason, 'channel_allowed');
+
+  // 4. runRankAutoSync caps failed (500/404) API attempts at RANK_AUTOSYNC_BATCH_LIMIT (4/tick)
+  //    and skips users recently synced via manual /ranklink sync (lastSyncedAt)
+  const now = 200_000_000_000;
+  const autoDb = new MemoryStorage();
+  const me = { id: 'bot', permissions: perms(P.ManageRoles), roles: { highest: { position: 10 } } };
+  const goldRole = { id: 'r-gold', name: 'Gold', position: 2, managed: false, permissions: perms() };
+  const platRole = { id: 'r-plat', name: 'Platinum', position: 3, managed: false, permissions: perms() };
+
+  const makeAutoMember = (id, failRoleAdd = false) => {
+    const roles = new Collection([[goldRole.id, goldRole]]);
+    return {
+      id,
+      roles: {
+        cache: roles,
+        add: mock.fn(async (rid) => {
+          if (failRoleAdd) throw Object.assign(new Error('Missing Permissions'), { code: 50013 });
+          roles.set(rid, rid === platRole.id ? platRole : goldRole);
+        }),
+        remove: mock.fn(async (rid) => { roles.delete(rid); }),
+      },
+    };
+  };
+
+  const membersMap = new Map();
+  for (let idx = 1; idx <= 8; idx++) {
+    membersMap.set(`err-${idx}`, makeAutoMember(`err-${idx}`));
+    await autoDb.set(getRankLinkKey('g-cap', `err-${idx}`), {
+      name: `Err${idx}`, tag: 'PH', region: 'ap', platform: 'pc', puuid: `p-err-${idx}`,
+      lastRank: 'Gold 1', lastAutoSyncedAt: idx,
+    });
+  }
+  membersMap.set('recent-manual', makeAutoMember('recent-manual'));
+  await autoDb.set(getRankLinkKey('g-cap', 'recent-manual'), {
+    name: 'RecentManual', tag: 'PH', region: 'ap', platform: 'pc', puuid: 'p-recent',
+    lastRank: 'Gold 1', lastSyncedAt: now - 60_000,
+  });
+
+  const capGuild = {
+    id: 'g-cap',
+    roles: { cache: new Collection([[goldRole.id, goldRole], [platRole.id, platRole]]) },
+    members: { me, cache: new Collection(), fetch: async (id) => membersMap.get(id) },
+  };
+
+  let errorCalls = 0;
+  const errClient = {
+    db: autoDb,
+    guilds: { cache: new Collection([[capGuild.id, capGuild]]) },
+    valorantApi: createValorantApi({
+      key: 'test-key',
+      fetchImpl: async () => {
+        errorCalls += 1;
+        return new Response(null, { status: 503 });
+      },
+    }),
+  };
+  const errTick = await runRankAutoSync(errClient, { now });
+  assert.equal(errorCalls, RANK_AUTOSYNC_BATCH_LIMIT, 'Failed API attempts must still respect 4/tick cap');
+  assert.equal(errTick.processed, 0);
+
+  // 5. Role-edit failure for one member does not abort remaining members in the batch,
+  //    and recently manual-synced user is skipped.
+  const isoDb = new MemoryStorage();
+  const brokenMember = makeAutoMember('broken-1', true);
+  const healthyMember = makeAutoMember('healthy-2', false);
+  const manualMember = makeAutoMember('manual-3', false);
+  const isoMembers = new Map([
+    ['broken-1', brokenMember],
+    ['healthy-2', healthyMember],
+    ['manual-3', manualMember],
+  ]);
+  await isoDb.set(getRankLinkKey('g-iso', 'broken-1'), {
+    name: 'Broken', tag: 'PH', region: 'ap', platform: 'pc', puuid: 'p-b1', lastAutoSyncedAt: 1,
+  });
+  await isoDb.set(getRankLinkKey('g-iso', 'healthy-2'), {
+    name: 'Healthy', tag: 'PH', region: 'ap', platform: 'pc', puuid: 'p-h2', lastAutoSyncedAt: 2,
+  });
+  await isoDb.set(getRankLinkKey('g-iso', 'manual-3'), {
+    name: 'Manual', tag: 'PH', region: 'ap', platform: 'pc', puuid: 'p-m3', lastSyncedAt: now - 10_000,
+  });
+  const isoGuild = {
+    id: 'g-iso',
+    roles: { cache: new Collection([[goldRole.id, goldRole], [platRole.id, platRole]]) },
+    members: { me, cache: new Collection(), fetch: async (id) => isoMembers.get(id) },
+  };
+  const isoFetched = [];
+  const isoTick = await runRankAutoSync({
+    db: isoDb,
+    guilds: { cache: new Collection([[isoGuild.id, isoGuild]]) },
+    valorantApi: createValorantApi({
+      key: 'test-key',
+      fetchImpl: async (url) => {
+        isoFetched.push(decodeURIComponent(String(url).split('/').at(-2)));
+        return Response.json({ data: { current: { tier: { name: 'Platinum 2' }, rr: 50 } } });
+      },
+    }),
+  }, { now });
+  assert.deepEqual(isoFetched, ['Broken', 'Healthy']);
+  assert.equal(isoTick.updated, 1);
+  assert.ok(healthyMember.roles.cache.has(platRole.id));
+  assert.equal((await isoDb.get(getRankLinkKey('g-iso', 'broken-1'))).lastAutoSyncedAt, 1);
+  assert.equal((await isoDb.get(getRankLinkKey('g-iso', 'healthy-2'))).lastAutoSyncedAt, now);
 });

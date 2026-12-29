@@ -1,4 +1,4 @@
-import { PermissionFlagsBits as P } from 'discord.js';
+import { ChannelType, PermissionFlagsBits as P } from 'discord.js';
 import { isOwner } from '../config/bot.js';
 import { getChannelRulesKey } from '../utils/database/keys.js';
 import {
@@ -153,8 +153,17 @@ export function evaluateChannelRule({ interaction, command, rules, guild = inter
   const commandName = normalizeCommandKey(interaction?.commandName ?? command?.data?.name);
   const categoryKey = normalizeCategoryKey(command?.category);
   const isMusic = categoryKey === 'music';
-  const channel = interaction?.channel;
-  const isVoiceBased = Boolean(channel?.isVoiceBased?.());
+  const rawChannel = interaction?.channel;
+  const cachedChannel = interaction?.channelId ? guild?.channels?.cache?.get?.(interaction.channelId) : null;
+  const channel = (rawChannel && !rawChannel.partial) ? rawChannel : (cachedChannel ?? rawChannel);
+  const isVoiceBased = typeof channel?.isVoiceBased === 'function'
+    ? Boolean(channel.isVoiceBased())
+    : (channel?.type === ChannelType.GuildVoice || channel?.type === ChannelType.GuildStageVoice);
+  const isThread = typeof channel?.isThread === 'function'
+    ? Boolean(channel.isThread())
+    : (channel?.type === ChannelType.PublicThread
+      || channel?.type === ChannelType.PrivateThread
+      || channel?.type === ChannelType.AnnouncementThread);
 
   // 4. Music commands are automatically permitted in voice channel text chats when enabled.
   if (isMusic && normalized.allowMusicInVoiceChats && isVoiceBased) {
@@ -179,7 +188,7 @@ export function evaluateChannelRule({ interaction, command, rules, guild = inter
   const candidateIds = new Set();
   const currentChannelId = interaction?.channelId ?? channel?.id;
   if (currentChannelId) candidateIds.add(String(currentChannelId));
-  if (channel?.isThread?.() && channel?.parentId) {
+  if (isThread && channel?.parentId) {
     candidateIds.add(String(channel.parentId));
   }
 

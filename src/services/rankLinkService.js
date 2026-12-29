@@ -349,7 +349,7 @@ export async function withRiotAccount(i, action, { formatStats: statsFormatter =
       await db.set(cooldown, now + RANK_SYNC_COOLDOWN_MS);
     }
     const record = sync
-      ? { ...profile, lastRank: rank, updatedAt: now, lastSyncedAt: now }
+      ? { ...profile, lastRank: rank, updatedAt: now, lastSyncedAt: now, lastAutoSyncedAt: now }
       : { ...profile, lastRank: rank, updatedAt: now };
     await db.set(key, record);
     return `${sync ? 'Synced' : 'Linked'} **${profile.name}#${profile.tag}** · ${rank}${sync ? '' : '. Use /ranklink sync to update your role.'}`;
@@ -483,7 +483,10 @@ export async function runRankAutoSync(client, { now = Date.now() } = {}) {
         }
 
         if (!record || !record.name || !record.tag) continue;
-        const lastAutoSyncedAt = Number(record.lastAutoSyncedAt) || 0;
+        const lastAutoSyncedAt = Math.max(
+          Number(record.lastAutoSyncedAt) || 0,
+          Number(record.lastSyncedAt) || 0,
+        );
         if (lastAutoSyncedAt > 0 && (now - lastAutoSyncedAt) < RANK_AUTOSYNC_STALE_MS) {
           continue;
         }
@@ -495,10 +498,11 @@ export async function runRankAutoSync(client, { now = Date.now() } = {}) {
     candidates.sort((a, b) => a.lastAutoSyncedAt - b.lastAutoSyncedAt);
 
     let memberLookups = 0;
+    let apiAttempts = 0;
     const MAX_MEMBER_LOOKUPS_PER_TICK = 20;
 
     for (const candidate of candidates) {
-      if (summary.processed >= RANK_AUTOSYNC_BATCH_LIMIT) break;
+      if (summary.processed >= RANK_AUTOSYNC_BATCH_LIMIT || apiAttempts >= RANK_AUTOSYNC_BATCH_LIMIT) break;
       if (memberLookups >= MAX_MEMBER_LOOKUPS_PER_TICK) break;
       memberLookups += 1;
 
@@ -530,6 +534,7 @@ export async function runRankAutoSync(client, { now = Date.now() } = {}) {
       };
 
       let mmr;
+      apiAttempts += 1;
       try {
         mmr = await api.mmr(profile, true);
       } catch (error) {
@@ -539,7 +544,11 @@ export async function runRankAutoSync(client, { now = Date.now() } = {}) {
           break;
         }
         if (Number(error?.status) === 404) {
-          await client.db.set(key, { ...record, lastAutoSyncedAt: now });
+          await Mutex.runExclusive(getRankSyncKey(userId), async () => {
+            const latest = await client.db.get(key);
+            if (!latest || latest.name !== record.name || latest.tag !== record.tag) return;
+            await client.db.set(key, { ...latest, lastAutoSyncedAt: now });
+          });
         }
         logger.debug(`Rank auto-sync MMR fetch skipped for ${userId} in guild ${guild.id}: ${error.message}`);
         continue;
@@ -549,7 +558,11 @@ export async function runRankAutoSync(client, { now = Date.now() } = {}) {
 
       const rank = mmr?.current?.tier?.name;
       if (typeof rank !== 'string' || !rank || (mmr?.puuid && record.puuid && mmr.puuid !== record.puuid)) {
-        await client.db.set(key, { ...record, lastAutoSyncedAt: now });
+        await Mutex.runExclusive(getRankSyncKey(userId), async () => {
+          const latest = await client.db.get(key);
+          if (!latest || latest.name !== record.name || latest.tag !== record.tag) return;
+          await client.db.set(key, { ...latest, lastAutoSyncedAt: now });
+        });
         continue;
       }
 
@@ -557,7 +570,20 @@ export async function runRankAutoSync(client, { now = Date.now() } = {}) {
         const latest = await client.db.get(key);
         if (!latest) return;
 
-        const outcome = await applyRankRoles({ guild, member }, rank);
+        let outcome;
+        try {
+          outcome = await applyRankRoles({ guild, member }, rank);
+        } catch (error) {
+          if (Number(error?.code) === 10007) {
+            await client.db.delete(key);
+            summary.cleaned += 1;
+            logger.info(`Cleaned stale Riot rank link for departed member ${userId} in guild ${guild.id}`);
+          } else {
+            logger.debug(`Rank auto-sync role update failed for ${userId} in guild ${guild.id}: ${error?.message}`);
+          }
+          return;
+        }
+
         if (outcome.ok && outcome.changed) {
           summary.updated += 1;
           logger.info(
