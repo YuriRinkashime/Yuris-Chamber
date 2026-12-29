@@ -8,6 +8,7 @@ import { logger, startupLog, shutdownLog } from './utils/logger.js';
 import { checkBirthdays } from './services/birthdayService.js';
 import { checkGiveaways } from './services/giveawayService.js';
 import { checkPolls } from './services/pollService.js';
+import { sweepParties } from './services/lfg.js';
 import { loadRuntimeSettings } from './services/runtimeSettings.js';
 import { loadCommands, registerCommands } from './handlers/loaders/commandLoader.js';
 import loadEvents from './handlers/loaders/events.js';
@@ -73,7 +74,7 @@ export default class YurisChamber extends Client {
       return;
     }
 
-    if (!nodes.length) return;
+    if (!nodes.length && !process.env.LAVALINK_DYNAMIC_API?.trim()) return;
 
     this.music = new MusicManager(this, { nodes });
     this.on('raw', (packet) => this.music?.sendRawData(packet));
@@ -111,6 +112,7 @@ export default class YurisChamber extends Client {
       ['birthday_check', '*/15 * * * *', checkBirthdays],
       ['giveaway_check', '* * * * *', checkGiveaways],
       ['poll_check', '* * * * *', checkPolls],
+      ['lfg_sweep', '* * * * *', sweepParties],
       ['cooldown_sweep', '* * * * *', client => client.cooldowns.sweep()],
     ]) {
       this.jobs.push(cron.schedule(schedule, runSafeTask(name, () => task(this)), { noOverlap: true }));

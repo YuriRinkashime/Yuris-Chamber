@@ -1,6 +1,7 @@
 import { fileURLToPath } from "url";
 import path from "path";
 import botConfig from "./bot.js";
+import { envFlag } from './env.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -26,7 +27,7 @@ const appConfig = {
   logging: {
     level: process.env.LOG_LEVEL || "info",
     file: {
-      enabled: process.env.LOG_TO_FILE === "true",
+      enabled: envFlag(process.env.LOG_TO_FILE),
       path: path.join(__dirname, "../../logs"),
       maxSize: "20m",
       maxFiles: "14d",

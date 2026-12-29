@@ -1,10 +1,12 @@
+import { envFlag } from '../config/env.js';
+
 const KEY = 'bot:runtime';
 
 function settingsFrom(data) {
   return {
     maintenanceMode: typeof data?.maintenanceMode === 'boolean'
       ? data.maintenanceMode
-      : process.env.MAINTENANCE_MODE === 'true',
+      : envFlag(process.env.MAINTENANCE_MODE),
     maintenanceMessage: (typeof data?.maintenanceMessage === 'string' && data.maintenanceMessage.trim())
       || process.env.MAINTENANCE_MESSAGE?.trim()
       || 'The bot is under maintenance. Please try again later.',

@@ -6,6 +6,16 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { AsyncLocalStorage } from 'async_hooks';
 import crypto from 'crypto';
+import { envFlag } from '../config/env.js';
+
+export function consoleClock(timeZone = process.env.LOG_TIMEZONE || 'Asia/Manila') {
+  try {
+    const clock = new Intl.DateTimeFormat('en-GB', { timeZone, timeStyle: 'medium', hourCycle: 'h23' });
+    return (date = new Date()) => clock.format(date);
+  } catch {
+    return (date = new Date()) => date.toISOString();
+  }
+}
 
 const traceStorage = new AsyncLocalStorage();
 
@@ -165,7 +175,7 @@ const logger = createLogger({
   ),
   
   defaultMeta: { service: 'yuris-chamber' },
-  transports: process.env.LOG_TO_FILE === 'true' ? [
+  transports: envFlag(process.env.LOG_TO_FILE) ? [
     new transports.DailyRotateFile({
       filename: path.join(__dirname, '../../logs/error-%DATE%.log'),
       level: 'error',
@@ -185,7 +195,7 @@ const logger = createLogger({
 logger.add(new transports.Console({
   format: combine(
     colorize(),
-    timestamp({ format: 'HH:mm:ss' }),
+    timestamp({ format: consoleClock() }),
     errors({ stack: true }),
     logFormat
   ),

@@ -1,6 +1,7 @@
 import { countHumanListeners } from './djGuard.js';
-import { FilterManager, LavalinkManager, Player } from 'lavalink-client';
+import { FilterManager, LavalinkManager, LavalinkNode, Player } from 'lavalink-client';
 import { z } from 'zod';
+import { booleanFlag, dynamicApiUrl } from '../config/env.js';
 import { logger } from '../utils/logger.js';
 import {
   ControlPanelTracker,
@@ -15,7 +16,11 @@ import {
 
 export const IDLE_DISCONNECT_MS = 3 * 60 * 1000;
 export const BASE_RECONNECT_DELAY_MS = 5_000;
-export const MAX_RECONNECT_DELAY_MS = 60_000;
+export const MAX_RECONNECT_DELAY_MS = 300_000;
+const RETRY_MULTIPLIERS = [1, 3, 9, 24, 60];
+const DNS_THRESHOLD = 3;
+const MAX_DYNAMIC_NODES = 16;
+const MAX_RESPONSE_BYTES = 64 * 1024;
 
 const URL_REGEX = /^https?:\/\//i;
 const EXPLICIT_SOURCE_PREFIX_REGEX = /^[a-z0-9]+search:/i;
@@ -24,13 +29,9 @@ const YOUTUBE_PREFIX_REGEX = /^ytm?search:/i;
 const RawNodeSchema = z.object({
   id: z.string().trim().min(1).max(64).optional(),
   host: z.string().trim().min(1),
-  port: z.coerce.number().int().min(1).max(65535).default(2333),
+  port: z.coerce.number().int().min(1).max(65535).optional(),
   authorization: z.string().trim().min(1),
-  secure: z.union([z.boolean(), z.string()]).optional().transform((val) => {
-    if (typeof val === 'boolean') return val;
-    if (typeof val === 'string') return val.trim().toLowerCase() === 'true' || val.trim() === '1';
-    return false;
-  }),
+  secure: booleanFlag.default(false),
   regions: z.array(z.string()).optional(),
   retryAmount: z.coerce.number().int().min(1).max(50).optional(),
   retryDelay: z.coerce.number().int().min(500).max(60_000).optional(),
@@ -41,7 +42,7 @@ function normalizeNodeEntry(raw, index) {
   return {
     id: parsed.id || `node-${index + 1}`,
     host: parsed.host,
-    port: raw.port == null && parsed.secure ? 443 : parsed.port,
+    port: parsed.port ?? (parsed.secure ? 443 : 2333),
     authorization: parsed.authorization,
     secure: Boolean(parsed.secure),
     ...(parsed.regions ? { regions: parsed.regions } : {}),
@@ -58,13 +59,21 @@ function normalizeNodeEntry(raw, index) {
  * single-node LAVALINK_HOST/PORT/PASSWORD/SECURE fallback env vars.
  */
 export function parseLavalinkNodes(env = process.env) {
-  const rawJson = env?.LAVALINK_NODES?.trim();
+  const encoded = env?.LAVALINK_NODES_BASE64?.trim();
+  if (encoded && !z.base64().safeParse(encoded).success) throw new Error('Invalid LAVALINK_NODES_BASE64');
+  const rawJson = encoded ? Buffer.from(encoded, 'base64').toString('utf8') : env?.LAVALINK_NODES?.trim();
   if (rawJson) {
     let parsed;
     try {
-      parsed = JSON.parse(rawJson);
-    } catch (error) {
-      throw new Error(`Invalid LAVALINK_NODES JSON: ${error.message}`);
+      // Preserve valid escapes in credentials. Repair panel quoting only on parse failure.
+      try {
+        parsed = JSON.parse(rawJson);
+      } catch {
+        parsed = JSON.parse(rawJson.replace(/\\+"/g, '"'));
+      }
+      if (typeof parsed === 'string') parsed = JSON.parse(parsed);
+    } catch {
+      throw new Error(encoded ? 'Invalid LAVALINK_NODES_BASE64 JSON' : 'Invalid LAVALINK_NODES JSON');
     }
     if (!Array.isArray(parsed)) {
       throw new Error('LAVALINK_NODES must be a JSON array of node objects.');
@@ -97,11 +106,39 @@ export function parseLavalinkNodes(env = process.env) {
         host,
         port: env?.LAVALINK_PORT || undefined,
         authorization,
-        secure: env?.LAVALINK_SECURE || false,
+        secure: env?.LAVALINK_SECURE?.trim() || false,
       },
       0,
     ),
   ];
+}
+
+const dynamicNodes = z.array(RawNodeSchema.extend({
+  host: z.string().trim().max(253).regex(/^[a-z0-9][a-z0-9.-]*$/i),
+  authorization: z.string().trim().max(512).regex(/^[\x20-\x7e]+$/),
+  id: z.string().regex(/^[\w.-]{1,64}$/).optional(),
+})).min(1).max(MAX_DYNAMIC_NODES);
+
+export async function fetchDynamicNodes(endpoint) {
+  const url = dynamicApiUrl.parse(endpoint);
+  const response = await fetch(url, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+  if (!response.ok || !response.body || Number(response.headers.get('content-length')) > MAX_RESPONSE_BYTES) {
+    await response.body?.cancel();
+    throw new Error('Unavailable or oversized Lavalink node list');
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.byteLength;
+    if (size > MAX_RESPONSE_BYTES) throw new Error('Lavalink node list exceeds 64 KiB');
+    chunks.push(chunk);
+  }
+  const entries = dynamicNodes.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+  return entries.map((entry, index) => {
+    const node = normalizeNodeEntry(entry, index);
+    if (!entry.id) node.id = `${node.host.slice(0, 58)}-${node.port}`;
+    return node;
+  });
 }
 
 export function checkDaveReadiness(infoOrVersion) {
@@ -179,12 +216,16 @@ class MusicFilters extends FilterManager {
 export class MusicManager {
   constructor(client, {
     nodes = null,
+    dynamicApi = process.env.LAVALINK_DYNAMIC_API?.trim(),
     lavalinkFactory = null,
     idleTimeoutMs = IDLE_DISCONNECT_MS,
     reconnectBaseDelayMs = BASE_RECONNECT_DELAY_MS,
   } = {}) {
     this.client = client;
-    this.nodeConfigs = nodes ?? parseLavalinkNodes(process.env);
+    this.nodeConfigs = [...(nodes ?? parseLavalinkNodes(process.env))];
+    this.dynamicApi = dynamicApi;
+    this.staticCount = this.nodeConfigs.length;
+    this.nextDiscovery = 0;
     this.lavalinkFactory = lavalinkFactory;
     this.idleTimeoutMs = idleTimeoutMs;
     this.reconnectBaseDelayMs = reconnectBaseDelayMs;
@@ -197,12 +238,13 @@ export class MusicManager {
     this.enqueueTasks = new WeakMap();
     this.reconnectTimers = new Map();
     this.reconnectAttempts = new Map();
+    this.dnsFailures = new Map();
     this.restoring247 = false;
     this.shuttingDown = false;
   }
 
   get configured() {
-    return this.nodeConfigs.length > 0;
+    return this.nodeConfigs.length > 0 || Boolean(this.dynamicApi);
   }
 
   get useable() {
@@ -260,7 +302,31 @@ export class MusicManager {
     return this.initializing;
   }
 
+  async discoverNodes(startup = false) {
+    if (!this.dynamicApi || this.shuttingDown || Date.now() < this.nextDiscovery) return;
+    // Coalesce simultaneous failures and bound the number of remote nodes.
+    if (!startup) this.nextDiscovery = Date.now() + 60_000;
+    try {
+      const configs = await fetchDynamicNodes(this.dynamicApi);
+      if (this.shuttingDown) return;
+      for (const config of configs) {
+        if (this.nodeConfigs.length >= this.staticCount + MAX_DYNAMIC_NODES) break;
+        if (this.nodeConfigs.some(n => n.id === config.id || (n.host === config.host && n.port === config.port))) continue;
+        this.nodeConfigs.push(config);
+        if (this.lavalink) {
+          const node = this.manageNode(this.lavalink.nodeManager.createNode(config));
+          await this.connectNode(node);
+        }
+      }
+    } catch {
+      // API URLs, response fragments and schema errors may contain credentials.
+      logger.warn('Lavalink discovery failed. Keeping previously configured nodes.');
+    }
+  }
+
   async initializeLavalink() {
+    await this.discoverNodes(true);
+    if (!this.nodeConfigs.length || this.shuttingDown) return false;
     const clientData = {
       id: this.client.user?.id || this.client.config?.bot?.clientId || '',
       username: this.client.user?.username || 'YurisChamber',
@@ -291,6 +357,7 @@ export class MusicManager {
   attachListeners() {
     const nm = this.lavalink?.nodeManager;
     if (nm?.on) {
+      for (const node of nm.nodes.values()) this.manageNode(node);
       // /info (connect) and the WebSocket ready packet can arrive in either order.
       nm.on('raw', (node, payload) => {
         if (payload?.op !== 'ready') return;
@@ -308,6 +375,7 @@ export class MusicManager {
         const nodeId = node?.id || node?.options?.id;
         this.clearReconnectTimer(nodeId);
         this.reconnectAttempts.delete(nodeId);
+        this.dnsFailures.delete(nodeId);
         logger.info(`Lavalink node connected: ${nodeId}`);
 
         const dave = checkDaveReadiness(node.info);
@@ -317,38 +385,37 @@ export class MusicManager {
 
       nm.on('disconnect', (node, reason) => {
         const nodeId = node?.id || node?.options?.id;
-        logger.warn(`Lavalink node disconnected: ${nodeId} (${reason?.code ?? 'no-code'} ${reason?.reason ?? ''})`);
         if (this.shuttingDown) return;
+        if (!this.dnsFailures.has(nodeId)) {
+          logger.warn(`Lavalink node disconnected: ${nodeId} (${reason?.code ?? 'no-code'} ${reason?.reason ?? ''})`);
+        }
+        if (this.dynamicApi && reason?.reason !== 'OwnerReconnect' && !this.getHealthyNodes().length) void this.discoverNodes();
 
         // 2.11.3 leaves the old sessionId on the node until the next ready packet.
         this.awaitingSession.add(node);
         this.migrateNodePlayers(nodeId).catch((error) => {
           logger.error(`Player migration failed after node ${nodeId} disconnect:`, error);
         });
-        // Native close() owns retries. Explicit disconnect() does not retry.
-        if (typeof node.reconnect !== 'function') this.scheduleNodeReconnect(node);
+        if (reason?.reason !== 'OwnerReconnect' && typeof node.reconnect !== 'function') this.scheduleNodeReconnect(node);
       });
 
       nm.on('error', (node, error) => {
         const nodeId = node?.id || node?.options?.id;
-        logger.error(`Lavalink node error (${nodeId}): ${error?.message || node?.message || error}`);
-        if (!nodeId || this.shuttingDown) return;
+        if (this.shuttingDown) return;
+        this.recordFailure(node, error);
+        if (!nodeId) return;
         if (node.connected && !node.info && node.disconnect) {
           // Failed /info on an open socket. Close normally before the client's
           // error path attempts an invalid WebSocket close code (500).
           node.disconnect('InfoUnavailable');
           this.scheduleNodeReconnect(node);
-        } else if (!node.connected && !node.isNodeReconnecting && typeof node.reconnect !== 'function') {
+        } else if (!node.connected && !node.isNodeReconnecting && (node instanceof LavalinkNode || typeof node.reconnect !== 'function')) {
           this.scheduleNodeReconnect(node);
         }
       });
 
       nm.on('destroy', (node, reason) => {
         if (reason === 'NodeReconnectFail') this.scheduleNodeReconnect(node);
-      });
-
-      nm.on('reconnecting', (node) => {
-        logger.info(`Lavalink node reconnecting: ${node?.id || node?.options?.id}`);
       });
     }
 
@@ -522,23 +589,65 @@ export class MusicManager {
     }
   }
 
+  // 2.11.3 calls reconnect() from socket close/error. Route that public
+  // entry point through one cancellable timer, including newly added nodes.
+  manageNode(node) {
+    if (node instanceof LavalinkNode) node.reconnect = () => this.scheduleNodeReconnect(node);
+    return node;
+  }
+
+  recordFailure(node, error) {
+    const id = node?.id || node?.options?.id;
+    const now = Date.now();
+    const dns = this.dnsFailures.get(id) ?? { count: 0, logAfter: 0, until: 0 };
+    if (dns.until > now) return;
+    const isDnsError = error?.code === 'ENOTFOUND' || error?.cause?.code === 'ENOTFOUND'
+      || /\bENOTFOUND\b/.test(error?.message);
+    if (id && isDnsError) {
+      dns.count++;
+      if (dns.count >= DNS_THRESHOLD) {
+        dns.until = now + MAX_RECONNECT_DELAY_MS;
+        this.clearReconnectTimer(id);
+      }
+      this.dnsFailures.set(id, dns);
+      if (now >= dns.logAfter) {
+        logger.warn(`Lavalink node ${id}: ENOTFOUND. Repeated DNS failures trigger a five-minute quarantine.`);
+        dns.logAfter = now + MAX_RECONNECT_DELAY_MS;
+      }
+      this.scheduleNodeReconnect(node);
+    } else {
+      this.dnsFailures.delete(id);
+      logger.error(`Lavalink node error (${id}): ${error?.message || node?.message || error}`);
+    }
+  }
+
+  async connectNode(node) {
+    try {
+      await node.connect();
+    } catch (error) {
+      this.recordFailure(node, error);
+      this.scheduleNodeReconnect(node);
+    }
+  }
+
   scheduleNodeReconnect(node) {
     const nodeId = node?.id || node?.options?.id;
     if (!nodeId || this.shuttingDown || this.reconnectTimers.has(nodeId)) return;
 
     const attempt = (this.reconnectAttempts.get(nodeId) || 0) + 1;
     this.reconnectAttempts.set(nodeId, attempt);
-    const delay = Math.min(this.reconnectBaseDelayMs * Math.pow(2, attempt - 1), MAX_RECONNECT_DELAY_MS);
+    const multiplier = RETRY_MULTIPLIERS[Math.min(attempt, RETRY_MULTIPLIERS.length) - 1];
+    const backoff = Math.min(this.reconnectBaseDelayMs * multiplier, MAX_RECONNECT_DELAY_MS);
+    const delay = Math.max(backoff, (this.dnsFailures.get(nodeId)?.until ?? 0) - Date.now());
 
     const timer = setTimeout(async () => {
       this.reconnectTimers.delete(nodeId);
       if (this.shuttingDown || node.connected || node.isNodeReconnecting) return;
       try {
-        logger.info(`Attempting backoff reconnect for Lavalink node ${nodeId} (attempt ${attempt})`);
         const nm = this.lavalink.nodeManager;
         // After exhausting its native retries the node removes itself.
-        const target = nm.nodes.get(nodeId) ?? nm.createNode?.(node.options) ?? node;
-        if (!target.connected && !target.isNodeReconnecting) await target.connect();
+        const target = nm.nodes.get(nodeId) ?? this.manageNode(nm.createNode?.(node.options) ?? node);
+        if (!target.connected && !target.isNodeReconnecting) await this.connectNode(target);
       } catch (error) {
         logger.warn(`Reconnect attempt failed for node ${nodeId}: ${error?.message}`);
         this.scheduleNodeReconnect(node);
@@ -839,13 +948,18 @@ export class MusicManager {
       const memUsed = stats.memory?.used ? Math.round((stats.memory.used / 1024 / 1024) * 10) / 10 : 0;
       const cpuLoad = stats.cpu?.lavalinkLoad ? Math.round(stats.cpu.lavalinkLoad * 1000) / 10 : 0;
 
+      const quarantineUntil = this.dnsFailures.get(id)?.until ?? 0;
+      const quarantined = quarantineUntil > Date.now();
       list.push({
         id,
+        quarantined,
+        quarantineUntil: quarantined ? quarantineUntil : null,
+        reconnectAttempts: this.reconnectAttempts.get(id) ?? 0,
         host: node.options?.host || 'unknown',
         port: node.options?.port || 0,
         secure: Boolean(node.options?.secure),
         connected: Boolean(node.connected),
-        state: node.connected ? 'CONNECTED' : (node.reconnectionState || 'DISCONNECTED'),
+        state: quarantined ? 'QUARANTINED' : node.connected ? 'CONNECTED' : (node.reconnectionState || 'DISCONNECTED'),
         ping: typeof node.heartBeatPing === 'number' ? Math.round(node.heartBeatPing) : -1,
         players: Number(stats.players) || 0,
         playingPlayers: Number(stats.playingPlayers) || 0,
@@ -874,6 +988,11 @@ export class MusicManager {
   }
 
   async reconnectNodes(nodeId = null) {
+    if (!this.lavalink && this.dynamicApi && !this.shuttingDown) {
+      this.nextDiscovery = 0;
+      const started = await this.init();
+      return { reconnected: started ? this.nodeConfigs.length : 0, message: started ? 'Discovery retried.' : 'No nodes available.' };
+    }
     const nm = this.lavalink?.nodeManager;
     if (!nm) return { reconnected: 0, message: 'Lavalink is not configured.' };
 
@@ -882,12 +1001,13 @@ export class MusicManager {
     let count = 0;
     for (const config of configs) {
       // reconnectAll destroys active players, and throws on an empty registry.
-      const node = nm.nodes.get(config.id) ?? nm.createNode(config);
-      if (node.isNodeReconnecting) continue;
+      const node = nm.nodes.get(config.id) ?? this.manageNode(nm.createNode(config));
+      if (node.isNodeReconnecting || node.socket?.readyState === 0) continue;
       this.clearReconnectTimer(config.id);
       this.reconnectAttempts.delete(config.id);
+      this.dnsFailures.delete(config.id);
       if (node.connected) node.disconnect('OwnerReconnect');
-      node.connect();
+      await this.connectNode(node);
       count++;
     }
     return { reconnected: count, message: `Reconnect triggered for ${count} node(s).` };
@@ -902,6 +1022,7 @@ export class MusicManager {
     for (const timer of this.reconnectTimers.values()) clearTimeout(timer);
     this.reconnectTimers.clear();
     this.reconnectAttempts.clear();
+    this.dnsFailures.clear();
 
     if (!this.lavalink) return;
 

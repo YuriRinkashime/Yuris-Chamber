@@ -1043,10 +1043,10 @@ test('every Music command defers before storage or network and edits exactly onc
   }
 });
 
-test('help shows Music and all 55 registered commands within Discord component and embed limits', async () => {
+test('help shows Music and all registered commands within Discord component and embed limits', async () => {
   const client = {};
   const commands = await loadCommands(client);
-  assert.equal(commands.size, 55);
+  assert.equal(commands.size, 57);
   client.application = { commands: { fetch: async () => [...commands.keys()].map(name => ({ name, id: '9'.repeat(20) })) } };
   const menu = await createInitialHelpMenu(client);
   const options = menu.components[1].toJSON().components[0].options;

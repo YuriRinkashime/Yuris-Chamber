@@ -46,7 +46,7 @@ export default {
     if (action === 'nodes') {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       if (!client.music?.configured) {
-        return interaction.editReply('Lavalink is not configured (set `LAVALINK_NODES` or `LAVALINK_HOST`).');
+        return interaction.editReply('Lavalink is not configured. Set a node list, host or dynamic API in the environment.');
       }
 
       const shouldReconnect = options.getBoolean('reconnect') ?? false;
@@ -69,14 +69,19 @@ export default {
           ].join('\n'),
         );
 
+      diagnostics.sort((a, b) => Number(b.quarantined) - Number(a.quarantined));
       for (const node of diagnostics.slice(0, 25)) {
         const lines = [
+          ...(node.quarantined ? [`DNS retry <t:${Math.ceil(node.quarantineUntil / 1000)}:R> · Set reconnect to true to retry now.`] : []),
           `State: **${node.connected ? 'Online' : node.state}** (${node.secure ? 'TLS' : 'WS'} \`${node.host}:${node.port}\`)`,
           `Ping: \`${node.ping >= 0 ? `${node.ping} ms` : 'n/a'}\` · Players: \`${node.playingPlayers}/${node.players}\``,
           `CPU: \`${node.cpuLoad}%\` · RAM: \`${node.memoryUsedMb} MB\` · Version: \`${node.version}\``,
           node.daveReady ? 'DAVE E2EE: Ready (v4.2+)' : `Warning: ${node.daveWarning}`,
         ];
-        embed.addFields({ name: `Node: ${node.id}`, value: lines.join('\n'), inline: false });
+        const name = `Node: ${node.id}`;
+        const value = lines.join('\n').slice(0, 1024);
+        if (embed.length + name.length + value.length > 6000) break;
+        embed.addFields({ name, value, inline: false });
       }
 
       return interaction.editReply({ embeds: [embed] });

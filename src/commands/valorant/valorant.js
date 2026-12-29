@@ -1,106 +1,55 @@
 import { SlashCommandBuilder, EmbedBuilder, MessageFlags } from 'discord.js';
+import {
+  AGENTS, AGENTS_BY_ROLE, BENCHED_MAPS, COMP_MAPS, MAPS, ROTATION, WEAPONS, choices, pick, shuffle,
+} from '../../config/valorant.js';
 
-const AGENTS = [
-  'Brimstone', 'Phoenix', 'Sage', 'Sova', 'Viper', 'Cypher', 'Reyna', 'Killjoy',
-  'Breach', 'Omen', 'Jett', 'Raze', 'Skye', 'Yoru', 'Astra', 'KAY/O', 'Chamber',
-  'Neon', 'Fade', 'Harbor', 'Gekko', 'Deadlock', 'Iso', 'Clove', 'Vyse', 'Tejo',
-];
-
-const MAPS = [
-  'Bind', 'Haven', 'Split', 'Ascent', 'Icebox', 'Breeze', 'Fracture', 'Pearl',
-  'Lotus', 'Sunset', 'Abyss', 'Corrode',
-];
-
-const ROLES = ['Duelist', 'Controller', 'Sentinel', 'Initiator'];
-
-const WEAPONS = [
-  'Vandal', 'Phantom', 'Operator', 'Sheriff', 'Ghost', 'Spectre', 'Judge',
-  'Odin', 'Ares', 'Bulldog', 'Guardian', 'Marshal', 'Outlaw',
-];
-
-function pick(arr) {
-  return arr[Math.floor(Math.random() * arr.length)];
-}
+const weapons = Object.keys(WEAPONS);
+const roles = Object.keys(AGENTS_BY_ROLE);
+const normalize = value => value.trim().toLowerCase().replaceAll('/', '');
 
 export default {
   data: new SlashCommandBuilder()
     .setName('valorant')
-    .setDescription('Valorant helpers')
-    .addSubcommand((s) => s.setName('agent').setDescription('Random agent'))
-    .addSubcommand((s) => s.setName('map').setDescription('Random map'))
-    .addSubcommand((s) => s.setName('weapon').setDescription('Random weapon'))
-    .addSubcommand((s) => s.setName('role').setDescription('Random role'))
-    .addSubcommand((s) =>
-      s.setName('comp').setDescription('Random 5-agent team idea'),
-    ),
+    .setDescription('VALORANT agents, maps, weapons and team ideas')
+    .addSubcommand(s => s.setName('agent').setDescription('Look up an agent or roll a random pick')
+      .addStringOption(o => o.setName('agent').setDescription('Search all 30 agents').setAutocomplete(true)))
+    .addSubcommand(s => s.setName('pool').setDescription('Show the current competitive rotation'))
+    .addSubcommand(s => s.setName('map').setDescription('Check a map or roll a random map')
+      .addStringOption(o => o.setName('map').setDescription('Map name').addChoices(...choices(MAPS))))
+    .addSubcommand(s => s.setName('weapon').setDescription('Look up a weapon or roll a random weapon')
+      .addStringOption(o => o.setName('weapon').setDescription('Weapon name').addChoices(...choices(weapons))))
+    .addSubcommand(s => s.setName('role').setDescription('Random role'))
+    .addSubcommand(s => s.setName('comp').setDescription('Random 5-agent team idea')),
 
-  category: 'fun',
+  autocomplete(interaction) {
+    const query = normalize(interaction.options.getFocused());
+    return choices(AGENTS.filter(name => normalize(name).includes(query)).slice(0, 25));
+  },
 
   async execute(interaction) {
     const sub = interaction.options.getSubcommand();
+    const embed = new EmbedBuilder().setColor(0xff4655);
+    const show = (title, description) => {
+      embed.setTitle(title).setDescription(description);
+      return interaction.reply({ embeds: [embed] });
+    };
 
-    if (sub === 'agent') {
-      const agent = pick(AGENTS);
-      return interaction.reply({
-        embeds: [
-          new EmbedBuilder()
-            .setColor(0xff4655)
-            .setTitle('Random Agent')
-            .setDescription(`**${agent}**`)
-            .setFooter({ text: 'BANORANT' }),
-        ],
-      });
+    if (sub === 'pool') {
+      return show(`Competitive map pool · ${ROTATION}`,
+        `**Active (${COMP_MAPS.length})**\n${COMP_MAPS.join(' · ')}\n\n**Out of rotation (${BENCHED_MAPS.length})**\n${BENCHED_MAPS.join(' · ')}`);
     }
-
-    if (sub === 'map') {
-      return interaction.reply({
-        embeds: [
-          new EmbedBuilder()
-            .setColor(0xff4655)
-            .setTitle('Random Map')
-            .setDescription(`**${pick(MAPS)}**`),
-        ],
-      });
-    }
-
-    if (sub === 'weapon') {
-      return interaction.reply({
-        embeds: [
-          new EmbedBuilder()
-            .setColor(0xff4655)
-            .setTitle('Random Weapon')
-            .setDescription(`**${pick(WEAPONS)}**`),
-        ],
-      });
-    }
-
-    if (sub === 'role') {
-      return interaction.reply({
-        embeds: [
-          new EmbedBuilder()
-            .setColor(0xff4655)
-            .setTitle('Random Role')
-            .setDescription(`**${pick(ROLES)}**`),
-        ],
-      });
-    }
-
+    if (sub === 'role') return show('Random Role', pick(roles));
     if (sub === 'comp') {
-      const team = [];
-      const pool = [...AGENTS];
-      for (let i = 0; i < 5 && pool.length; i++) {
-        const idx = Math.floor(Math.random() * pool.length);
-        team.push(pool.splice(idx, 1)[0]);
-      }
-      return interaction.reply({
-        embeds: [
-          new EmbedBuilder()
-            .setColor(0xff4655)
-            .setTitle('Random Comp')
-            .setDescription(team.map((a, i) => `**${i + 1}.** ${a}`).join('\n'))
-            .setFooter({ text: 'For fun — not ranked advice' }),
-        ],
-      });
+      const team = shuffle(AGENTS).slice(0, 5);
+      return show('Random Comp', team.map((name, i) => `**${i + 1}.** ${name}`).join('\n'));
     }
+
+    const items = { agent: AGENTS, map: MAPS, weapon: weapons }[sub];
+    const query = interaction.options.getString(sub);
+    const name = query ? items.find(item => normalize(item) === normalize(query)) : pick(items);
+    if (!name) return interaction.reply({ content: `Unknown ${sub}. Choose one from the list.`, flags: MessageFlags.Ephemeral });
+    if (sub === 'agent') return show(`${name} · Patch 13.09`, roles.find(role => AGENTS_BY_ROLE[role].includes(name)));
+    if (sub === 'map') return show(`${name} · ${ROTATION}`, COMP_MAPS.includes(name) ? 'Active competitive pool' : 'Out of rotation');
+    return show(name, WEAPONS[name]);
   },
 };
