@@ -35,13 +35,21 @@ export function buildValoStatsPayload({ profile, account, mmr, matchSummary }) {
   if (matchSummary?.error) {
     matchBlockText = `**Recent Matches**\nRecent matches unavailable. ${truncateText(matchSummary.error, 200)}`;
   } else if (matchSummary?.results?.length) {
-    const { results, wins, losses, kills, deaths, assists } = matchSummary;
+    const { results, wins, losses, kills, deaths, assists, entries = [] } = matchSummary;
     const kd = deaths > 0 ? (kills / deaths).toFixed(2) : kills.toFixed(2);
-    matchBlockText = [
+    const lines = [
       `**Recent ${results.length} Matches**`,
       `${results.join(' ')} · **${wins}W ${losses}L**`,
       `K/D/A **${kills}/${deaths}/${assists}** · K/D **${kd}**`,
-    ].join('\n');
+    ];
+    if (Array.isArray(entries) && entries.length) {
+      for (const entry of entries.slice(0, 5)) {
+        const map = truncateText(entry.map || 'Unknown', 24);
+        const agent = truncateText(entry.agent || 'Unknown', 24);
+        lines.push(`\`${entry.outcome}\` **${map}** · ${agent} · ${entry.kills}/${entry.deaths}/${entry.assists}`);
+      }
+    }
+    matchBlockText = lines.join('\n');
   } else {
     matchBlockText = '**Recent Matches**\nNo recent matches.';
   }
@@ -53,7 +61,7 @@ export function buildValoStatsPayload({ profile, account, mmr, matchSummary }) {
       separator(),
       rankBlock,
       separator(),
-      textDisplay(matchBlockText, 600),
+      textDisplay(matchBlockText, 900),
     ],
   });
 

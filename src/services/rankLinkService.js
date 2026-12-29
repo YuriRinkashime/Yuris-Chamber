@@ -3,7 +3,9 @@ import { VALO_REGIONS } from '../config/env.js';
 import { RANKS } from '../config/valorant.js';
 import { getRankLinkKey, getRankSyncKey } from '../utils/database/keys.js';
 import { Mutex } from '../utils/mutex.js';
-import { getValorantApi, ValorantError } from './valorantApi.js';
+import { getValorantApi, summarizeStoredMatches, ValorantError } from './valorantApi.js';
+
+export const RANK_SYNC_COOLDOWN_MS = 15 * 60_000;
 
 export function riotOptions(builder, required) {
   const choices = values => values.map(value => ({ name: value.toUpperCase(), value }));
@@ -44,7 +46,9 @@ export async function withRiotAccount(i, action, { formatStats: statsFormatter =
     const cooldown = getRankSyncKey(i.user.id);
     if (sync) {
       const until = await db.get(cooldown);
-      if (until > Date.now()) return `Rank sync is on cooldown. Try again <t:${Math.ceil(until / 1000)}:R>.`;
+      if (typeof until === 'number' && until > Date.now()) {
+        return `Rank sync is on cooldown. Try again <t:${Math.ceil(until / 1000)}:R>.`;
+      }
     }
     const account = await api.account(profile, sync);
     if (!account.puuid || (saved && saved.puuid !== account.puuid)) {
@@ -57,12 +61,16 @@ export async function withRiotAccount(i, action, { formatStats: statsFormatter =
       return 'No matching rank data is available.';
     }
     if (action === 'stats') return formatStats(api, profile, account, mmr, statsFormatter);
+    const now = Date.now();
     if (sync) {
       const problem = await syncRoles(i, rank);
       if (problem) return problem;
-      await db.set(cooldown, Date.now() + 15 * 60_000);
+      await db.set(cooldown, now + RANK_SYNC_COOLDOWN_MS);
     }
-    await db.set(key, { ...profile, lastRank: rank, updatedAt: Date.now() });
+    const record = sync
+      ? { ...profile, lastRank: rank, updatedAt: now, lastSyncedAt: now }
+      : { ...profile, lastRank: rank, updatedAt: now };
+    await db.set(key, record);
     return `${sync ? 'Synced' : 'Linked'} **${profile.name}#${profile.tag}** · ${rank}${sync ? '' : '. Use /ranklink sync to update your role.'}`;
   };
 
@@ -100,26 +108,10 @@ async function syncRoles({ guild, member }, rank) {
 }
 
 async function formatStats(api, profile, account, mmr, statsFormatter = null) {
-  const matchSummary = { wins: 0, losses: 0, kills: 0, deaths: 0, assists: 0, results: [], error: null };
+  let matchSummary = summarizeStoredMatches([]);
   try {
     const matches = await api.matches(profile);
-    for (const match of matches.slice(0, 5)) {
-      const players = match?.players?.all_players;
-      if (!Array.isArray(players)) continue;
-      const player = players.find(p => p?.puuid === profile.puuid);
-      if (!player?.stats) continue;
-      const team = match.teams?.[player.team?.toLowerCase()];
-      if (team?.has_won) { matchSummary.wins++; matchSummary.results.push('W'); }
-      else if (team?.has_won === false && (team.rounds_won == null || team.rounds_won !== team.rounds_lost)) {
-        matchSummary.losses++;
-        matchSummary.results.push('L');
-      } else {
-        matchSummary.results.push('–');
-      }
-      matchSummary.kills += player.stats.kills ?? 0;
-      matchSummary.deaths += player.stats.deaths ?? 0;
-      matchSummary.assists += player.stats.assists ?? 0;
-    }
+    matchSummary = summarizeStoredMatches(matches);
   } catch (error) {
     if (!(error instanceof ValorantError)) throw error;
     matchSummary.error = error.message;
@@ -139,6 +131,9 @@ async function formatStats(api, profile, account, mmr, statsFormatter = null) {
     rows.push(
       `Last ${matchSummary.results.length} · ${matchSummary.results.join(' ')} (${matchSummary.wins}W ${matchSummary.losses}L) · K/D/A ${matchSummary.kills}/${matchSummary.deaths}/${matchSummary.assists}`,
     );
+    for (const entry of matchSummary.entries) {
+      rows.push(`${entry.outcome} · ${entry.map} · ${entry.agent} · ${entry.kills}/${entry.deaths}/${entry.assists}`);
+    }
   } else {
     rows.push('No recent matches.');
   }

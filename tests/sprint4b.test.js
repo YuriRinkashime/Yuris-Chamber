@@ -58,13 +58,13 @@ function fixture() {
 
 test('HenrikDev authenticates encoded paths, coalesces requests and expires account/MMR and matches independently', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 1 });
-  const fetch = t.mock.method(globalThis, 'fetch', async url => Response.json({ data: url.includes('/matches/') ? [] : profile }));
+  const fetch = t.mock.method(globalThis, 'fetch', async url => Response.json({ data: url.includes('/stored-matches/') ? [] : profile }));
   const api = createValorantApi({ key: 'mock' });
   await Promise.all([api.account(profile), api.account(profile), api.mmr(profile), api.matches(profile)]);
   assert.deepEqual(fetch.mock.calls.map(c => c.arguments[0]), [
     'https://api.henrikdev.xyz/valorant/v2/account/Two%20Words/PH',
     'https://api.henrikdev.xyz/valorant/v3/mmr/ap/pc/Two%20Words/PH',
-    'https://api.henrikdev.xyz/valorant/v3/by-puuid/matches/ap/p?size=5',
+    'https://api.henrikdev.xyz/valorant/v1/by-puuid/stored-matches/ap/p?size=5',
   ]);
   for (const { arguments: [, options] } of fetch.mock.calls) {
     assert.equal(options.headers.Authorization, 'mock');
@@ -165,12 +165,13 @@ test('Linked stats, hierarchy guards, fresh role sync and persistent 15 minute c
   const { guild, client, member, interaction } = fixture();
   let rank = 'Gold 2';
   const matches = Array.from({ length: 5 }, (_, j) => ({
-    players: { all_players: [{ puuid: 'p', team: 'Red', stats: { kills: 4, deaths: 2, assists: 1 } }] },
-    teams: { red: { has_won: j < 3 } },
+    meta: { map: { name: 'Ascent' } },
+    stats: { puuid: 'p', team: 'Red', character: { name: 'Jett' }, kills: 4, deaths: 2, assists: 1 },
+    teams: { red: j < 3 ? 13 : 9, blue: j < 3 ? 9 : 13 },
   }));
   client.valorantApi = createValorantApi({ key: 'mock', fetchImpl: async url => {
     if (url.includes('/account/')) return Response.json({ data: { ...profile, account_level: 55 } });
-    if (url.includes('/matches/')) return Response.json({ data: matches });
+    if (url.includes('/stored-matches/')) return Response.json({ data: matches });
     return Response.json({ data: { current: { tier: { name: rank }, rr: 45 }, peak: { tier: { name: 'Diamond 1' } } } });
   } });
   const key = getRankLinkKey(guild.id, member.id);

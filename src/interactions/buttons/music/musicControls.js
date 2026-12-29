@@ -6,7 +6,7 @@ import {
   clearVoiceChannelStatus,
 } from '../../../music/controlPanel.js';
 import { checkMusicCommandAccess, getNextRepeatMode } from '../../../music/helpers.js';
-import { fetchLyrics } from '../../../music/lyricsService.js';
+import { FETCH_FAILED_MESSAGE, NO_LYRICS_MESSAGE, fetchLyrics } from '../../../music/lyricsService.js';
 import { updateGuildMusicConfig } from '../../../music/musicState.js';
 
 function ephemeralError(interaction, content) {
@@ -157,7 +157,7 @@ export default [
         });
 
         if (!result.found) {
-          return interaction.editReply({ content: result.reason || 'No lyrics found.' });
+          return interaction.editReply({ content: result.reason || NO_LYRICS_MESSAGE });
         }
 
         const header = [result.title, result.artist].filter(Boolean).join(' - ') || track.info?.title || 'Lyrics';
@@ -170,11 +170,8 @@ export default [
           .setFooter({ text: `Page 1 of ${totalPages}` });
 
         return interaction.editReply({ embeds: [embed] });
-      } catch (error) {
-        if (error?.code === 'LYRICS_TIMEOUT') {
-          return interaction.editReply({ content: 'Lyrics lookup timed out. Please try again.' });
-        }
-        return interaction.editReply({ content: 'Could not fetch lyrics right now.' });
+      } catch {
+        return interaction.editReply({ content: FETCH_FAILED_MESSAGE });
       }
     },
   },

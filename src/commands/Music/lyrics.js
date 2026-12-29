@@ -1,7 +1,7 @@
 import { prepareMusicCommand } from '../../music/helpers.js';
 import { EmbedBuilder, InteractionContextType, SlashCommandBuilder } from 'discord.js';
 import { getColor } from '../../config/bot.js';
-import { fetchLyrics } from '../../music/lyricsService.js';
+import { FETCH_FAILED_MESSAGE, NO_LYRICS_MESSAGE, fetchLyrics } from '../../music/lyricsService.js';
 
 export default {
   slashOnly: true,
@@ -43,7 +43,7 @@ export default {
 
       if (!result.found) {
         return interaction.editReply({
-          content: result.reason || 'No lyrics found.',
+          content: result.reason || NO_LYRICS_MESSAGE,
         });
       }
 
@@ -59,13 +59,10 @@ export default {
 
       return interaction.editReply({ embeds: [embed] });
     } catch (error) {
-      if (error?.code === 'LYRICS_TIMEOUT') {
-        return interaction.editReply({ content: 'Lyrics lookup timed out. Please try again shortly.' });
-      }
       if (error?.code === 'LYRICS_RESPONSE_TOO_LARGE') {
         return interaction.editReply({ content: 'Lyrics response was too large to process.' });
       }
-      return interaction.editReply({ content: 'Could not fetch lyrics right now. Please try again later.' });
+      return interaction.editReply({ content: FETCH_FAILED_MESSAGE });
     }
   },
 };
