@@ -10,6 +10,24 @@ import {
 
 export const PARTY_LIMIT = 500;
 export const PARTY_TTL = 30 * 60_000;
+export const LFG_MODES = [
+  'Competitive',
+  'Unrated',
+  'Swiftplay',
+  'Premier',
+  'Custom/Scrim',
+  'Other Games',
+];
+
+export function inferLfgMode(channelName) {
+  const name = String(channelName || '').toLowerCase();
+  if (name.includes('ranked') || name.includes('comp')) return 'Competitive';
+  if (name.includes('unrated')) return 'Unrated';
+  if (name.includes('swift')) return 'Swiftplay';
+  if (name.includes('custom') || name.includes('scrim')) return 'Custom/Scrim';
+  if (name.includes('other')) return 'Other Games';
+  return 'Competitive';
+}
 
 const actions = [
   ['join', 'Join', ButtonStyle.Success],
@@ -46,9 +64,17 @@ export function partyCard(party, status, { edit = false } = {}) {
       : `-# Expires <t:${Math.floor(party.expiresAt / 1000)}:R>`,
   );
 
+  const titleParts = [party.mode, party.region, state].filter(Boolean);
+  const hasRankRange = Boolean(party.minRank && party.maxRank);
+  const metaLine = hasRankRange
+    ? `**Rank:** ${party.minRank} – ${party.maxRank} · **Leader:** <@${party.leader}>`
+    : party.mode === 'Other Games'
+      ? `**Leader:** <@${party.leader}>`
+      : `**Rank:** Any · **Leader:** <@${party.leader}>`;
+
   const containerParts = [
     textDisplay(
-      `### ${party.mode} · ${party.region} · ${state}\n**Rank:** ${party.minRank} – ${party.maxRank} · **Leader:** <@${party.leader}>`,
+      `### ${titleParts.join(' · ')}\n${metaLine}`,
       400,
     ),
     separator(),

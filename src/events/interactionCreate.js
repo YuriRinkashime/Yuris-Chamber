@@ -1,5 +1,6 @@
 import { prepareMusicCommand } from '../music/helpers.js';
 import { channelAllows } from '../utils/channelLocks.js';
+import { checkChannelRules } from '../services/channelRules.js';
 import { Events, MessageFlags } from 'discord.js';
 import { logger } from '../utils/logger.js';
 import { getGuildConfig } from '../services/config/guildConfig.js';
@@ -22,7 +23,7 @@ import { getMaintenanceMessage } from '../services/runtimeSettings.js';
 
 const PRIVATE_DEFER = new Set([
   'ban', 'kick', 'setroles', 'usernotes', 'cases', 'warnings', 'birthday',
-  'serveraudit', 'tempvc', 'ranklink', 'valostats', 'crosshair',
+  'serveraudit', 'tempvc', 'ranklink', 'valostats', 'crosshair', 'channelrules',
 ]);
 
 const COMMAND_ERROR_SUBTYPES = {
@@ -224,15 +225,34 @@ export default {
             let guildConfig = null;
             // Owner recovery actions must still work when guild settings are unavailable.
             if (interaction.guild && !isProtectedCommand(interaction.commandName)) {
-              const [allowed, settings] = await Promise.all([
+              const [allowed, ruleCheck, settings] = await Promise.all([
                 channelAllows(client, interaction.guildId, interaction.channel ?? { id: interaction.channelId },
                   interaction.member, interaction.commandName),
+                checkChannelRules(client, interaction, command),
                 getGuildConfig(client, interaction.guild.id, interactionTraceContext),
               ]);
               if (!allowed) {
                 const content = 'This command is not allowed in this channel.';
                 if (interaction.deferred) await interaction.editReply({ content });
                 else await interaction.reply({ content, flags: MessageFlags.Ephemeral });
+                return;
+              }
+              if (!ruleCheck.allowed) {
+                const redirectPayload = {
+                  content: ruleCheck.message,
+                  allowedMentions: { parse: [] },
+                };
+                const isPublicMusicDefer = command.category === 'Music'
+                  && !['pause', 'resume', 'dj'].includes(interaction.commandName)
+                  && !(interaction.commandName === 'playlist' && interaction.options?.getSubcommand?.(false) !== 'load');
+                if (!interaction.deferred) {
+                  await interaction.reply({ ...redirectPayload, flags: MessageFlags.Ephemeral });
+                } else if (isPublicMusicDefer && typeof interaction.deleteReply === 'function' && typeof interaction.followUp === 'function') {
+                  await interaction.deleteReply().catch(() => {});
+                  await interaction.followUp({ ...redirectPayload, flags: MessageFlags.Ephemeral });
+                } else {
+                  await interaction.editReply(redirectPayload);
+                }
                 return;
               }
               guildConfig = settings;

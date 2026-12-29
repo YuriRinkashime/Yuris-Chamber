@@ -9,6 +9,7 @@ import { checkBirthdays } from './services/birthdayService.js';
 import { checkGiveaways } from './services/giveawayService.js';
 import { checkPolls } from './services/pollService.js';
 import { sweepParties } from './services/lfg.js';
+import { runRankAutoSync } from './services/rankLinkService.js';
 import { loadRuntimeSettings } from './services/runtimeSettings.js';
 import { loadCommands, registerCommands } from './handlers/loaders/commandLoader.js';
 import loadEvents from './handlers/loaders/events.js';
@@ -113,6 +114,7 @@ export default class YurisChamber extends Client {
       ['giveaway_check', '* * * * *', checkGiveaways],
       ['poll_check', '* * * * *', checkPolls],
       ['lfg_sweep', '* * * * *', sweepParties],
+      ['rank_auto_sync', '*/15 * * * *', runRankAutoSync],
       ['cooldown_sweep', '* * * * *', client => client.cooldowns.sweep()],
     ]) {
       this.jobs.push(cron.schedule(schedule, runSafeTask(name, () => task(this)), { noOverlap: true }));

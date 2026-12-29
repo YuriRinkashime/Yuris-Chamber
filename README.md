@@ -1,4 +1,4 @@
-# Yuri's Chamber (`v4.1.1`)
+# Yuri's Chamber (`v4.2.0`)
 
 Modular Discord bot built for **VALORANT** communities (originally tailored for **BANORANT PH**), combining live Riot/VALORANT tooling, resilient Lavalink v4 music playback, temporary squad voice rooms, moderation with private audit views, leveling, verification, and server administration.
 
@@ -13,7 +13,7 @@ Modular Discord bot built for **VALORANT** communities (originally tailored for 
 
 ---
 
-## Features & Commands (63 Slash Commands)
+## Features & Commands (64 Slash Commands)
 
 ### Music & 24/7 Lavalink v4 (17)
 Multi-node Lavalink failover with DAVE E2EE readiness diagnostics, YouTube → SoundCloud search fallback, Components V2 live control panel & queue views, DJ permission guard, LRCLIB lyrics with YouTube live/session title normalization, personal saved playlists (up to 10 playlists × 100 tracks), audio filter presets, and persistent 24/7 voice restore.
@@ -22,14 +22,15 @@ Multi-node Lavalink failover with DAVE E2EE readiness diagnostics, YouTube → S
 
 ### VALORANT Live Stats, Rank Link, Crosshairs, LFG, Scrim & Roster (7)
 - `/valostats` — Live account level, current & peak rank, RR, and last-5 compact `stored-matches` summary (W/L, map, agent, K/D/A) via HenrikDev API in a Components V2 card.
-- `/ranklink` (`link`, `sync`, `view`, `unlink`) — Link a Riot ID per server and sync your Discord rank role with a 15-minute sync cooldown (newly linked users can sync immediately).
+- `/ranklink` (`link`, `sync`, `view`, `unlink`, `panel`, `autosync`) — Link a Riot ID per server, post a one-click Components V2 **Rank Hub** panel (link + sync modal, manual refresh, private stats), and run scheduled 15-minute background rank auto-sync (up to 4 stale members per tick, 6-hour freshness window, 429-safe).
 - `/crosshair` — Save, browse (autocomplete), share, and delete personal (up to 15) and server (up to 40) crosshair codes with optional HenrikDev PNG previews.
-- `/lfg` — Components V2 squad finder cards with live join/leave slots, roster-only pings, close controls, and 30-minute auto-expiry.
+- `/lfg` — Components V2 squad finder cards with channel-aware mode defaults (`#lfg-ranked`, `#lfg-unrated`, `#lfg-swiftplay`, `#lfg-custom`, `#lfg-other-games`), clean `Other Games` support, live join/leave slots, roster-only pings, close controls, and 30-minute auto-expiry.
 - `/scrim` — Random or rank-weighted team splitting (from mentions or voice channel), competitive/full map pool selector with exclusions, and side/ban coinflip.
 - `/valorant` — Updated **December 2026 (V26 Act 6 · Patch 13.11)** reference: 30 agents (including Hush, Miks, Veto), 13 maps (active & benched pools including Corrode & Summit), 20 weapons + knife (including Bandit & Warden), and random team comps.
 - `/language` — Bisaya / Tagalog / English community language role selector.
 
-### Temporary Squad VCs & Utility (4)
+### Temporary Squad VCs & Utility (5)
+- `/channelrules` (`set-command`, `clear-command`, `set-category`, `clear-category`, `voice-music`, `view`, `reset`) — Per-channel slash command & category routing with command-over-category precedence, automatic voice-chat music allowance, admin/owner/role bypass, ephemeral `<#channelId>` redirect replies, and a Components V2 summary view.
 - `/tempvc` — Join-to-create temporary voice rooms that coexist safely with active music playback, featuring owner lock/unlock, user limit, rename, and claim controls plus automatic empty-room cleanup.
 - `/poll` — Timed interactive button polls with modal creation and live vote tracking.
 - `/nickname` — Self-service server nickname updates with a 3-day cooldown.
@@ -51,7 +52,7 @@ Staff moderation views stay ephemeral and block public prefix equivalents, backe
 ### Roles, Giveaways, Verification & Welcome (7)
 - `/setroles`, `/deleterole`, `/rankupdate`, `/roleinfo` — VALORANT rank role setup, self-rank updates (24-hour cooldown), and role/user inspection.
 - `/giveaway` — Modal-created timed giveaways with atomic winner claims and rerolls.
-- `/verify` — Components V2 multi-step verification panel (age, gender, and rank selection with role assignment).
+- `/verify` — Components V2 multi-step verification panel (age, gender, and rank selection with role assignment, plus a one-click `Link Riot ID` button on completion).
 - `/welcomesetup` — Customizable welcome and goodbye message configuration.
 
 ---
@@ -103,7 +104,7 @@ Copy `.env.example` to `.env` and configure the variables below:
    ```bash
    npm start
    ```
-   The bot validates configuration, connects to MongoDB, initializes configured Lavalink nodes, logs into Discord, and registers all 63 slash commands globally.
+   The bot validates configuration, connects to MongoDB, initializes configured Lavalink nodes, logs into Discord, and registers all 64 slash commands globally.
 
 ---
 

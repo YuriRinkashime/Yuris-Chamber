@@ -13,6 +13,11 @@ export {
 
 export {
     getGuildConfigKey,
+    getChannelRulesKey,
+    getRankLinkKey,
+    getRankLinkPrefix,
+    getRankAutoSyncConfigKey,
+    getRankSyncKey,
     getGuildBirthdaysKey,
     getBirthdayLeftBackupKey,
     getBirthdayTrackingKey,
