@@ -61,6 +61,25 @@ test('Sprint 4A | base64 takes priority and panel-escaped or stringified arrays 
   assert.equal(parseLavalinkNodes({ LAVALINK_NODES: JSON.stringify([{ ...rawNode, authorization }]) })[0].authorization, authorization);
 });
 
+test('Panel escaping preserves quotes and backslashes in credentials with numeric and boolean TLS flags', () => {
+  const authorization = 'a"b\\c\\';
+  for (const secure of [0, 1, false, true, ' 1 ', ' 0 ']) {
+    const enabled = ['1', 'true'].includes(String(secure).trim());
+    assert.equal(envFlag(secure), enabled);
+    const json = JSON.stringify([{ ...rawNode, authorization, secure }]);
+    for (const data of [json, json.replaceAll('"', '\\"'), json.replaceAll('"', '\\\\"')]) {
+      for (const env of [{ LAVALINK_NODES: data }, { LAVALINK_NODES_BASE64: Buffer.from(data).toString('base64') }]) {
+        const [node] = parseLavalinkNodes(env);
+        assert.equal(node.authorization, authorization);
+        assert.equal(node.secure, enabled);
+        assert.equal(node.port, enabled ? 443 : 2333);
+      }
+    }
+    assert.equal(parseLavalinkNodes({ LAVALINK_HOST: 'local', LAVALINK_PASSWORD: 'pw', LAVALINK_SECURE: secure })[0].secure, enabled);
+  }
+  assert.throws(() => parseLavalinkNodes({ LAVALINK_NODES: JSON.stringify([{ ...rawNode, secure: 2 }]) }));
+});
+
 test('Sprint 4A | discovery enforces HTTPS, timeout, redirects, streaming byte limit and node schema', async t => {
   const timeout = t.mock.method(AbortSignal, 'timeout');
   const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json([rawNode]));
@@ -136,6 +155,29 @@ test('Sprint 4A | native socket retries use a single 5s/15s/45s/2m/5m timer and 
   assert.equal(music.getNodeDiagnostics()[0].reconnectAttempts, 0);
   node.reconnect();
   assert.equal(timers[0].delay, 5000);
+});
+
+test('Stale reconnect callbacks cannot bypass quarantine, duplicate connecting sockets or retry after shutdown', async t => {
+  const { music, nm, node, timers, connect } = offlineMusic(t);
+  const error = new Error('lookup', { cause: { code: 'ENOTFOUND' } });
+  for (let j = 0; j < 3; j++) nm.emit('error', node, error);
+  const [stale, quarantine] = timers;
+  await stale.run();
+  assert.equal(music.reconnectTimers.get(node.id), quarantine);
+  assert.equal(connect.mock.callCount(), 0);
+  node.socket = { readyState: 0 };
+  await quarantine.run();
+  assert.equal(connect.mock.callCount(), 0);
+  node.socket = null;
+  let fail;
+  connect.mock.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+  const connecting = music.reconnectNodes();
+  await music.shutdown();
+  fail(error);
+  await connecting;
+  assert.equal(music.dnsFailures.size, 0);
+  assert.equal(music.reconnectTimers.size, 0);
+  assert.equal((await music.reconnectNodes()).reconnected, 0);
 });
 
 test('Sprint 4A | ENOTFOUND logs once per cooldown, quarantines, and owner can force a retry', async t => {
@@ -285,10 +327,14 @@ test('Sprint 4A | LFG removes expired cards at 30 minutes and refuses to exceed 
   assert.equal(PARTY_TTL, 1800000);
   await sweepParties(client, expiresAt - 1);
   assert.equal(client.lfgParties.size, 1);
+  const channel = client.channels.cache.get('text');
+  client.channels.cache.clear();
+  client.channels.fetch = async id => id === 'text' ? channel : null;
   await sweepParties(client, expiresAt);
   assert.equal(client.lfgParties.size, 0);
   assert.equal(edits[0][0], 'card');
-  assert.ok(edits[0][1].flags & MessageFlags.IsComponentsV2);
+  assert.equal(edits[0][1].flags, MessageFlags.IsComponentsV2);
+  assert.equal('content' in edits[0][1] || 'embeds' in edits[0][1], false);
   assert.deepEqual(extractV2InteractiveComponents(edits[0][1]), []);
   for (let i = 0; i < PARTY_LIMIT; i++) client.lfgParties.set(i, {});
   assert.equal((await create()).flags, MessageFlags.Ephemeral);

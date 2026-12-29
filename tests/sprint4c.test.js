@@ -4,6 +4,7 @@ import {
   Client,
   Collection,
   MessageFlags,
+  MessagePayload,
   PermissionFlagsBits as P,
   PermissionsBitField,
 } from 'discord.js';
@@ -38,8 +39,10 @@ import {
   enforceTextBudget,
   extractV2InteractiveComponents,
   extractV2Text,
+  section,
   separator,
   textDisplay,
+  thumbnail,
   validateV2Components,
 } from '../src/utils/componentsV2.js';
 import {
@@ -57,7 +60,8 @@ import leaderboardCommand, {
   buildLeaderboardPayload,
 } from '../src/commands/Core/leaderboard.js';
 import botstatusCommand from '../src/commands/Core/botstatus.js';
-import { createInitialHelpMenu } from '../src/commands/Core/help.js';
+import helpCommand, { createInitialHelpMenu } from '../src/commands/Core/help.js';
+import { InteractionHelper } from '../src/utils/interactionHelper.js';
 import {
   createAllCommandsMenu,
   createCategoryCommandsMenu,
@@ -91,13 +95,13 @@ function assertStrictV2Payload(payload, { ephemeral = false, edit = false, label
     );
   }
 
-  if (edit) {
-    assert.equal(payload.content, null, `${label}: edit payload must clear legacy content`);
-    assert.deepEqual(payload.embeds, [], `${label}: edit payload must clear legacy embeds`);
-  } else {
-    assert.equal('content' in payload, false, `${label}: send payload must NOT include legacy content key`);
-    assert.equal('embeds' in payload, false, `${label}: send payload must NOT include legacy embeds key`);
-  }
+  if (edit) assert.equal(payload.flags, MessageFlags.IsComponentsV2);
+  assert.equal('content' in payload, false, `${label}: unexpected legacy content key`);
+  assert.equal('embeds' in payload, false, `${label}: unexpected legacy embeds key`);
+  const wire = JSON.parse(JSON.stringify(MessagePayload.create({ client: { options: {} } }, payload).resolveBody().body));
+  assert.equal(wire.flags, payload.flags);
+  assert.equal('content' in wire || 'embeds' in wire, false);
+  assert.equal(wire.components[0].type, ComponentType.Container);
 
   assert.ok(Array.isArray(payload.components) && payload.components.length >= 1, `${label}: components required`);
 
@@ -166,7 +170,7 @@ test('Sprint 4C | componentsV2 helper enforces accent colors, 4000-char text bud
   const privateSend = buildV2Payload(hugeContainer, { ephemeral: true });
   assertStrictV2Payload(privateSend, { ephemeral: true, edit: false, label: 'helper-private' });
 
-  const editPayload = buildV2Payload(hugeContainer, { edit: true });
+  const editPayload = buildV2Payload(hugeContainer, { edit: true, ephemeral: true });
   assertStrictV2Payload(editPayload, { ephemeral: false, edit: true, label: 'helper-edit' });
 
   // Rejects > 40 total components
@@ -285,7 +289,7 @@ test('Sprint 4C | all 7 upgraded panels serialize cleanly with V2 limits, accent
     mmr: { current: { tier: { name: 'Radiant' }, rr: 980 }, peak: { tier: { name: 'Radiant' } } },
     matchSummary: { results: ['W', 'W', 'L', 'W', 'W'], wins: 4, losses: 1, kills: 112, deaths: 64, assists: 30, error: null },
   });
-  const valoInfo = assertStrictV2Payload(valoStats, { ephemeral: true, label: 'valostats' });
+  const valoInfo = assertStrictV2Payload(valoStats, { edit: true, label: 'valostats' });
   assert.equal(valoInfo.serialized[0].components[0].type, ComponentType.Section);
   assert.match(valoInfo.text, /Radiant.*980 RR.*4W 1L.*112\/64\/30/s);
 
@@ -384,6 +388,7 @@ test('Sprint 4C | Music ControlPanelTracker falls back cleanly to a new V2 messa
   const sent = [];
   const legacyMessage = {
     id: 'legacy-msg-1',
+    embeds: [{}],
     edit: mock.fn(async () => {
       const err = new Error('Cannot send components with IS_COMPONENTS_V2 on a legacy message');
       err.code = 50035;
@@ -419,6 +424,8 @@ test('Sprint 4C | Music ControlPanelTracker falls back cleanly to a new V2 messa
 
   const ok = await tracker.refresh(client, player);
   assert.equal(ok, true);
+  assert.equal(legacyMessage.edit.mock.calls[0].arguments[0].content, null);
+  assert.deepEqual(legacyMessage.edit.mock.calls[0].arguments[0].embeds, []);
   assert.deepEqual(deleted, ['legacy-msg-1']);
   assert.equal(sent.length, 1);
   assertStrictV2Payload(sent[0], { edit: false, label: 'music-legacy-fallback' });
@@ -563,6 +570,10 @@ test('Sprint 4C | interactions.js + interactionCreate.js route Music, LFG, Help,
   });
   await interactionCreate.execute(lfgJoin, client);
   assertStrictV2Payload(lfgJoin.calls[0][1], { edit: true, label: 'routed-lfg-join' });
+  const close = makeDispatchInteraction({ type: 'button', customId: 'lfg:close:lfg-route-1', message: { id: 'msg-lfg-1' } });
+  await interactionCreate.execute(close, client);
+  assert.equal(close.calls[0][0], 'update');
+  assert.deepEqual(assertStrictV2Payload(close.calls[0][1], { edit: true }).interactive, []);
 
   // C. Leaderboard pagination button via interactionCreate
   for (let idx = 1; idx <= 12; idx++) {
@@ -570,8 +581,29 @@ test('Sprint 4C | interactions.js + interactionCreate.js route Music, LFG, Help,
   }
   const lbNext = makeDispatchInteraction({ type: 'button', customId: 'leaderboard:next:2' });
   await interactionCreate.execute(lbNext, client);
-  const lbNextInfo = assertStrictV2Payload(lbNext.calls[0][1], { edit: true, label: 'routed-leaderboard-next' });
+  assert.deepEqual(lbNext.calls.map(([method]) => method), ['deferUpdate', 'editReply']);
+  const lbNextInfo = assertStrictV2Payload(lbNext.calls[1][1], { edit: true, label: 'routed-leaderboard-next' });
   assert.match(lbNextInfo.text, /XP Leaderboard · 2\/2/);
+  const click = async (id, message) => {
+    const i = makeDispatchInteraction({ type: 'button', customId: 'leaderboard:' + id, message });
+    await interactionCreate.execute(i, client);
+    return i.calls;
+  };
+  const last = lbNext.calls[1][1];
+  for (const id of ['next:2', 'page:2', 'last:2', 'prev:9']) {
+    assert.deepEqual(await click(id, last), [['deferUpdate']]);
+  }
+  for (const id of ['first:1', 'prev:1']) {
+    const first = (await click(id, last))[1][1];
+    assert.match(extractV2Text(first), /1\/2/);
+    assert.match(extractV2Text((await click('last:2', first))[1][1]), /2\/2/);
+  }
+  const originalDb = client.db;
+  client.db = { list: async () => { throw new Error('offline'); } };
+  const failed = await click('first:1', last);
+  client.db = originalDb;
+  assert.deepEqual(failed.map(([method]) => method), ['deferUpdate', 'followUp']);
+  assert.equal(failed[1][1].flags, MessageFlags.Ephemeral);
 
   // D. Help select menu -> pagination next -> back -> bug report via interactionCreate
   const helpSelect = makeDispatchInteraction({
@@ -615,6 +647,12 @@ test('Sprint 4C | interactions.js + interactionCreate.js route Music, LFG, Help,
     reply: async (p) => p,
   });
   assertStrictV2Payload(postedVerifyPanel, { label: 'routed-verify-panel' });
+  const staleAge = makeDispatchInteraction({
+    type: 'select', customId: 'verify_age', values: ['removed'], message: postedVerifyPanel,
+  });
+  await interactionCreate.execute(staleAge, client);
+  assert.deepEqual(staleAge.calls.map(([method]) => method), ['reply']);
+  assert.equal(staleAge.calls[0][1].flags, MessageFlags.Ephemeral);
 
   const stepAge = makeDispatchInteraction({ type: 'select', customId: 'verify_age', values: ['age_18_23'] });
   await interactionCreate.execute(stepAge, client);
@@ -655,6 +693,99 @@ test('Sprint 4C | interactions.js + interactionCreate.js route Music, LFG, Help,
   };
   const valoResult = await valostatsCommand.execute(valoInteraction);
   assert.equal(valoInteraction.deferFlags, MessageFlags.Ephemeral);
-  const valoResInfo = assertStrictV2Payload(valoResult, { ephemeral: true, label: 'routed-valostats' });
+  const valoResInfo = assertStrictV2Payload(valoResult, { edit: true, label: 'routed-valostats' });
   assert.match(valoResInfo.text, /Ascendant 1.*64 RR.*Immortal 1/s);
+});
+
+test('V2 sections reject non-text children and invalid accessories', () => {
+  const image = thumbnail('https://example.test/a.png', 'x'.repeat(180));
+  const fallback = section([], image).toJSON();
+  assert.equal(fallback.components.length, 1);
+  assert.equal(fallback.components[0].type, ComponentType.TextDisplay);
+  assert.equal(fallback.accessory.description.length, 100);
+  assert.equal(section(['a', 'b', 'c', 'd'], image).toJSON().components.length, 3);
+  assert.ok(Array.isArray(section('text', 'invalid')));
+  const node = { type: ComponentType.Section, components: [textDisplay('test').toJSON()] };
+  for (const accessory of [null, { type: ComponentType.Separator }]) {
+    assert.throws(() => validateV2Components([{ ...node, accessory }]), /accessory/);
+  }
+  node.accessory = { type: ComponentType.Thumbnail, media: { url: 'https://test.example/a' } };
+  node.components = [{ type: ComponentType.Separator }];
+  assert.throws(() => validateV2Components([node]), /TextDisplay/);
+});
+
+test('Only visibility is deferred and help closes with a pure V2 edit after five minutes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const edits = [];
+  const i = {
+    id: 'help', user: { id: 'caller' },
+    async deferReply(options) { this.deferred = true; this.options = options; },
+    async editReply(payload) { edits.push(payload); this.replied = true; },
+  };
+  await InteractionHelper.universalReply(i, buildV2Payload(createContainer({ components: ['test'] }), { ephemeral: true }));
+  assert.deepEqual(i.options, { flags: MessageFlags.Ephemeral });
+  assertStrictV2Payload(edits.shift(), { edit: true });
+  i.deferred = i.replied = false;
+  await InteractionHelper.universalReply(i, {
+    components: [createContainer({ components: ['flags'] })], flags: ['Ephemeral', 'IsComponentsV2'],
+  });
+  assert.deepEqual(i.options, { flags: MessageFlags.Ephemeral });
+  assertStrictV2Payload(edits.shift(), { edit: true });
+  i.deferred = i.replied = false;
+  await helpCommand.execute(i, null, {});
+  assert.deepEqual(i.options, {});
+  t.mock.timers.tick(300000);
+  assert.equal(edits.length, 2);
+  for (const payload of edits) assertStrictV2Payload(payload, { edit: true });
+  assert.match(extractV2Text(edits[1]), /Help Menu Closed/);
+  i.editReply = mock.fn(async () => { throw Object.assign(new Error('expired'), { code: 10062 }); });
+  await helpCommand.execute(i, null, {});
+  t.mock.timers.tick(300000);
+  assert.equal(i.editReply.mock.callCount(), 1);
+});
+
+test('Music stop waits for pending refresh and retains the panel after a transient fetch failure', async () => {
+  const completed = [];
+  let finish;
+  const message = {
+    flags: MessageFlags.IsComponentsV2,
+    async edit(payload) {
+      const disabled = extractV2InteractiveComponents(payload).every(button => button.disabled);
+      if (!disabled) await new Promise(resolve => { finish = resolve; });
+      completed.push(disabled);
+    },
+  };
+  const fetch = mock.fn(async () => message);
+  fetch.mock.mockImplementationOnce(async () => { throw new Error('temporary failure'); });
+  const client = { channels: { cache: new Map([['tc', { messages: { fetch } }]]) } };
+  const tracker = new ControlPanelTracker();
+  tracker.set('g', 'tc', 'msg');
+  const player = { guildId: 'g', queue: {} };
+  assert.equal(await tracker.refresh(client, player), false);
+  const refresh = tracker.refresh(client, player);
+  await new Promise(resolve => setImmediate(resolve));
+  const stop = tracker.retirePanel(client, 'g', { disableOnly: true });
+  await new Promise(resolve => setImmediate(resolve));
+  finish();
+  await Promise.all([refresh, stop]);
+  assert.deepEqual(completed, [false, true]);
+  assert.equal(tracker.get('g'), null);
+});
+
+test('Music refresh and stop only edit components and never replace a V2 message on 50035', async () => {
+  const message = { flags: MessageFlags.IsComponentsV2, edit: mock.fn(async () => {}), delete: mock.fn() };
+  const channel = { messages: { fetch: async () => message }, send: mock.fn() };
+  const client = { channels: { cache: new Map([['tc', channel]]) } };
+  const tracker = new ControlPanelTracker();
+  tracker.set('g', 'tc', 'msg');
+  const player = { guildId: 'g', queue: {} };
+  assert.equal(await tracker.refresh(client, player), true);
+  message.edit.mock.mockImplementationOnce(async () => { throw Object.assign(new Error('invalid'), { code: 50035 }); });
+  assert.equal(await tracker.refresh(client, player), false);
+  await tracker.retirePanel(client, 'g', { disableOnly: true });
+  assert.equal(message.delete.mock.callCount(), 0);
+  assert.equal(channel.send.mock.callCount(), 0);
+  assert.equal(message.edit.mock.callCount(), 3);
+  for (const call of message.edit.mock.calls) assertStrictV2Payload(call.arguments[0], { edit: true });
+  assert.ok(extractV2InteractiveComponents(message.edit.mock.calls[2].arguments[0]).every(b => b.disabled));
 });

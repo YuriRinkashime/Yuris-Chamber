@@ -6,7 +6,8 @@ import { valorantEnv } from '../src/config/env.js';
 import { validCrosshair } from '../src/services/crosshairService.js';
 import { configureTemp, controlTemp, restoreTempVcs, tempModal } from '../src/services/tempVcService.js';
 import { MemoryStorage } from '../src/utils/memoryStorage.js';
-import { getJoinToCreateChannelsKey, getRankLinkKey, getUserLevelKey } from '../src/utils/database/keys.js';
+import { getJoinToCreateChannelsKey, getJoinToCreateConfigKey, getRankLinkKey, getUserLevelKey } from '../src/utils/database/keys.js';
+import { MusicManager } from '../src/music/musicManager.js';
 import { isPrefixRestrictedCommand } from '../src/config/commands/prefixRestrictions.js';
 import { loadCommands } from '../src/handlers/loaders/commandLoader.js';
 import interactionCreate from '../src/events/interactionCreate.js';
@@ -78,6 +79,41 @@ test('HenrikDev authenticates encoded paths, coalesces requests and expires acco
   assert.equal(fetch.mock.callCount(), 6);
 });
 
+test('HenrikDev escapes each Riot ID segment independently and command errors stay private', async () => {
+  const { client, interaction } = fixture();
+  const urls = [];
+  const api = client.valorantApi = createValorantApi({ key: 'test', fetchImpl: async url => {
+    urls.push(url);
+    return new Response(null, { status: 404 });
+  } });
+  const input = { name: '雪 A#/', tag: 'é /#' };
+  for (const request of [api.account, api.mmr]) await assert.rejects(request(input), /No VALORANT/);
+  for (const url of urls) assert.ok(url.endsWith('/%E9%9B%AA%20A%23%2F/%C3%A9%20%2F%23'));
+  for (const command of [valostats, ranklink]) {
+    const i = interaction('link', { riot_id: '雪 Cloud#日本' });
+    assert.match((await command.execute(i)).content, /No VALORANT/);
+    assert.equal(i.flags, MessageFlags.Ephemeral);
+    assert.ok(urls.at(-1).endsWith('/%E9%9B%AA%20Cloud/%E6%97%A5%E6%9C%AC'));
+  }
+});
+
+test('Concurrent HenrikDev 429s respect Retry-After and cannot shorten an existing cooldown', async t => {
+  const now = 1_800_000_000_000;
+  t.mock.timers.enable({ apis: ['Date'], now });
+  for (const headers of [{ 'Retry-After': '90' }, { 'Retry-After': new Date(now + 90000).toUTCString() },
+    { 'X-Ratelimit-Reset': String(now + 90000) }, { 'X-Ratelimit-Reset': String(now / 1000 + 90) }]) {
+    t.mock.timers.setTime(now);
+    const responses = [new Response(null, { status: 429, headers }),
+      new Response(null, { status: 429, headers: { 'X-Ratelimit-Reset': '2' } }), Response.json({ data: profile })];
+    const api = createValorantApi({ key: 'test', fetchImpl: async () => responses.shift() });
+    await Promise.all([assert.rejects(api.account(profile), /90s/), assert.rejects(api.mmr(profile), /90s/)]);
+    t.mock.timers.tick(89000);
+    await assert.rejects(api.account(profile), /1s/);
+    t.mock.timers.tick(1000);
+    assert.deepEqual(await api.account(profile), profile);
+  }
+});
+
 test('HenrikDev reserves headroom under the free quota and serves cached profiles during cooldown', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 1 });
   const fetchImpl = mock.fn(async () => Response.json({ data: profile }));
@@ -145,7 +181,7 @@ test('Linked stats, hierarchy guards, fresh role sync and persistent 15 minute c
   assert.deepEqual(await client.db.get(key), { ...profile, region: 'na', platform: 'console', lastRank: rank, updatedAt: 1000 });
   assert.match((await ranklink.execute(interaction('view'))).content, /Two Words#PH/);
   const statsPayload = await valostats.execute(interaction());
-  assert.equal(statsPayload.flags, MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral);
+  assert.equal(statsPayload.flags, MessageFlags.IsComponentsV2);
   assert.match(extractV2Text(statsPayload), /Level 55.*Gold 2.*45 RR.*Diamond 1.*3W 2L.*20\/10\/5/s);
   rank = 'Platinum 1';
   guild.roles.cache.set('target', { id: 'target', name: 'Platinum', position: 8 });
@@ -192,9 +228,20 @@ test('Crosshair profiles enforce caps atomically, separate scopes and restrict s
   const result = await crosshair.execute(interaction('get', args));
   assert.ok(result.content.includes('```\n' + code));
   assert.equal(result.files, undefined);
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  const bodies = [Buffer.from('not an image'), png.subarray(0, 40), png];
   client.valorantApi = createValorantApi({ key: 'mock', fetchImpl: async () =>
-    new Response(Buffer.from('png'), { headers: { 'Content-Type': 'image/png' } }) });
+    new Response(bodies.shift(), { headers: { 'Content-Type': 'image/png' } }) });
+  for (let j = 0; j < 2; j++) assert.equal((await crosshair.execute(interaction('get', args))).files, undefined);
   assert.equal((await crosshair.execute(interaction('get', args))).files[0].name, 'crosshair.png');
+  const denied = interaction('get', args);
+  denied.editReply = async payload => {
+    if (payload.files) throw Object.assign(new Error('Cannot attach files'), { code: 50013 });
+    return payload;
+  };
+  assert.deepEqual(await crosshair.execute(denied), result);
+  client.valorantApi = createValorantApi({ key: '' });
+  assert.deepEqual(await crosshair.execute(interaction('get', args)), result);
   assert.match((await crosshair.execute(interaction('delete', args, admin))).content, /Deleted/);
 });
 
@@ -273,6 +320,121 @@ test('Temp rooms coexist with music, guard claims, debounce departures and clean
   await client.db.set(key, Object.fromEntries(Array.from({ length: 25 }, (_, j) => [j, { ownerId: 'x' }])));
   await move(null, 'lobby');
   assert.equal(guild.channels.create.mock.callCount(), 1);
+});
+
+test('Startup distinguishes deleted, inaccessible, occupied and uncached temporary rooms', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { guild, client } = fixture();
+  const key = getJoinToCreateChannelsKey(guild.id);
+  const rooms = ['gone', 'hidden', 'occupied', 'denied', 'empty', 'removed'];
+  await client.db.set(key, Object.fromEntries(rooms.map(id => [id, { ownerId: 'owner' }])));
+  const deleted = [];
+  guild.voiceStates = { cache: new Map([['bot', { channelId: 'occupied' }]]) };
+  guild.channels.fetch = async id => {
+    if (id === 'gone' || id === 'hidden') throw { code: id === 'gone' ? 10003 : 50001, message: id };
+    return { id, guild, type: ChannelType.GuildVoice, members: new Map(), async delete() {
+      deleted.push(id);
+      if (id !== 'empty') throw { code: id === 'removed' ? 10003 : 50013, message: id };
+    } };
+  };
+  await restoreTempVcs(client);
+  t.mock.timers.tick(5000);
+  await flush();
+  assert.deepEqual(deleted, ['denied', 'empty', 'removed']);
+  assert.deepEqual(Object.keys(await client.db.get(key)), ['hidden', 'occupied', 'denied']);
+  t.mock.timers.tick(5000);
+  await flush();
+  assert.equal(deleted.length, 3);
+});
+
+test('Rejoin during cleanup cancels the in-flight delete and restarts the full grace period', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { guild, client, member } = fixture();
+  const room = { id: 'temp', members: new Map(), type: ChannelType.GuildVoice, delete: mock.fn(async () => {}) };
+  guild.channels.cache.set(room.id, room);
+  await client.db.set(getJoinToCreateChannelsKey(guild.id), { temp: { ownerId: member.id } });
+  await restoreTempVcs(client);
+  let resume;
+  t.mock.method(client.db, 'get').mock.mockImplementationOnce(() => new Promise(resolve => {
+    resume = () => resolve({ temp: { ownerId: member.id } });
+  }));
+  t.mock.timers.tick(5000);
+  await flush();
+  const move = (from, to) => voice.execute({ channelId: from }, { guild, member, channelId: to }, client);
+  const moves = [move(null, 'temp'), move('temp', null)];
+  resume();
+  await Promise.all(moves);
+  assert.equal(room.delete.mock.callCount(), 0);
+  t.mock.timers.tick(5000);
+  await flush();
+  assert.equal(room.delete.mock.callCount(), 1);
+});
+
+test('Transient storage failures during departure and after deletion do not orphan or double-delete rooms', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { guild, client, member } = fixture();
+  const key = getJoinToCreateChannelsKey(guild.id);
+  await client.db.set(key, { temp: { ownerId: member.id } });
+  const room = { id: 'temp', members: new Map(), type: ChannelType.GuildVoice, delete: mock.fn(async () => {}) };
+  guild.channels.cache.set(room.id, room);
+  const offline = async () => { throw new Error('storage offline'); };
+  t.mock.method(client.db, 'get').mock.mockImplementationOnce(offline);
+  t.mock.method(client.db, 'set').mock.mockImplementationOnce(offline);
+  await assert.rejects(voice.execute({ channelId: 'temp' }, { guild, member, channelId: null }, client), /offline/);
+  t.mock.timers.tick(5000);
+  await flush();
+  assert.equal(room.delete.mock.callCount(), 1);
+  assert.ok((await client.db.get(key)).temp);
+  t.mock.timers.tick(5000);
+  await flush();
+  assert.deepEqual(await client.db.get(key), {});
+  assert.equal(room.delete.mock.callCount(), 1);
+});
+
+test('Rapid lobby re-entry creates once even before the gateway confirms the move', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { guild, member, client } = fixture();
+  await client.db.set(getJoinToCreateConfigKey(guild.id), { lobbyId: 'lobby', template: '{user}' });
+  member.voice = { channelId: 'lobby', setChannel: mock.fn() };
+  guild.channels.create = mock.fn(async () => ({ id: 'new', send: mock.fn() }));
+  const move = (from, to) => voice.execute({ channelId: from }, { guild, member, channelId: to }, client);
+  await Promise.all([move(null, 'lobby'), move('lobby', null), move(null, 'lobby')]);
+  assert.equal(guild.channels.create.mock.callCount(), 1);
+  assert.equal(member.voice.setChannel.mock.callCount(), 1);
+  await move('lobby', 'new');
+});
+
+test('Music holds the temp room through an idle config outage, then disconnects and cleans up once', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { guild, client, member } = fixture();
+  const bot = { id: client.user.id, user: { bot: true } };
+  const room = { id: 'music-room', guild, client, members: new Map([[bot.id, bot]]),
+    type: ChannelType.GuildVoice, delete: mock.fn(async () => {}) };
+  guild.channels.cache.set(room.id, room);
+  await client.db.set(getJoinToCreateChannelsKey(guild.id), { [room.id]: { ownerId: member.id } });
+  const music = client.music = new MusicManager(client, { nodes: [], idleTimeoutMs: 6000 });
+  const player = { guildId: guild.id, voiceChannelId: room.id, playing: true, destroy: mock.fn(async () => {
+    music.cleanupPlayer(player);
+  }) };
+  music.getPlayer = () => player;
+  const leave = who => voice.execute({ channelId: room.id, member: who },
+    { channelId: null, guild, id: who.id, member: who }, client);
+  await leave(member);
+  t.mock.method(music, 'safeGetGuildConfig').mock.mockImplementationOnce(async () => null);
+  t.mock.timers.tick(6000);
+  await flush();
+  assert.equal(room.delete.mock.callCount(), 0);
+  assert.equal(player.destroy.mock.callCount(), 0);
+  assert.equal(music.idleTimers.size, 1);
+  t.mock.timers.tick(6000);
+  await flush();
+  room.members.clear();
+  await Promise.all([leave(bot), leave(bot)]);
+  t.mock.timers.tick(5000);
+  await flush();
+  assert.equal(player.destroy.mock.callCount(), 1);
+  assert.equal(music.idleTimers.size, 0);
+  assert.equal(room.delete.mock.callCount(), 1);
 });
 
 test('Squad locks restore the old overwrite and cannot lift a server restriction', async () => {

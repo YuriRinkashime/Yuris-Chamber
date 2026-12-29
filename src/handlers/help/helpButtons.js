@@ -132,8 +132,8 @@ export const helpPaginationButton = {
                     break;
             }
 
-            const { content, embeds, components, flags } = await createAllCommandsMenu(nextPage, client, { edit: true });
-            await interaction.editReply({ content, embeds, components, flags });
+            const { components, flags } = await createAllCommandsMenu(nextPage, client, { edit: true });
+            await interaction.editReply({ components, flags });
         } catch (error) {
             if (error?.code === 40060 || error?.code === 10062) {
                 logger.warn('Help pagination interaction already acknowledged or expired.', {

@@ -92,7 +92,7 @@ export async function sweepParties(client, now = Date.now()) {
   // Interaction tokens expire before the party. Edit the public message as the bot.
   for (const party of expired) {
     try {
-      const channel = client.channels?.cache.get(party.channelId);
+      const channel = client.channels?.cache.get(party.channelId) ?? await client.channels?.fetch?.(party.channelId);
       await channel?.messages.edit(party.messageId, partyCard(party, 'Expired', { edit: true }));
     } catch (error) {
       logger.debug(`Cannot retire LFG card ${party.id}: ${error.message}`);

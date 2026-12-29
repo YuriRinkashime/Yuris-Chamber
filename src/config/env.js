@@ -11,11 +11,12 @@ export function valorantEnv() {
 
 export const booleanFlag = z.union([
   z.boolean(),
-  z.stringbool({ truthy: ['true', '1'], falsy: ['false', '0'] }),
+  z.literal([0, 1]).transform(Boolean),
+  z.string().trim().pipe(z.stringbool({ truthy: ['true', '1'], falsy: ['false', '0'] })),
 ]);
 
 export function envFlag(value) {
-  return booleanFlag.safeParse(value?.trim()).data === true;
+  return booleanFlag.safeParse(value).data === true;
 }
 
 export const dynamicApiUrl = z.string()

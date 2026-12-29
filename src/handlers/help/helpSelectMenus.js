@@ -362,8 +362,8 @@ export const helpCategorySelectMenu = {
             const selectedCategory = interaction.values[0];
 
             if (selectedCategory === ALL_COMMANDS_ID) {
-                const { content, embeds, components, flags } = await createAllCommandsMenu(1, client, { edit: true });
-                await interaction.editReply({ content, embeds, components, flags });
+                const { components, flags } = await createAllCommandsMenu(1, client, { edit: true });
+                await interaction.editReply({ components, flags });
             } else {
                 const payload = await createCategoryCommandsMenu(selectedCategory, client, { edit: true });
                 await interaction.editReply(payload);

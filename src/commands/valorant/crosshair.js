@@ -18,6 +18,15 @@ export default {
   autocomplete: crosshairChoices,
   async execute(i) {
     if (!i.deferred) await i.deferReply({ flags: MessageFlags.Ephemeral });
-    return i.editReply({ ...await crosshairAction(i), allowedMentions: { parse: [] } });
+    const { files, ...text } = await crosshairAction(i);
+    const payload = { ...text, allowedMentions: { parse: [] } };
+    if (files) {
+      try {
+        return await i.editReply({ ...payload, files });
+      } catch (error) {
+        if (![40005, 50013, 50035].includes(error.code)) throw error;
+      }
+    }
+    return i.editReply(payload);
   },
 };

@@ -87,7 +87,7 @@ export function thumbnail(url, description = null) {
   }
   const builder = new ThumbnailBuilder().setURL(url);
   if (description) {
-    builder.setDescription(truncateText(description, 1024));
+    builder.setDescription(truncateText(description, V2_LIMITS.MAX_DESCRIPTION_CHARS));
   }
   return builder;
 }
@@ -338,10 +338,11 @@ export function validateV2Components(components) {
 
     if (node.type === ComponentType.Section) {
       const children = node.components ?? [];
-      if (children.length < 1 || children.length > V2_LIMITS.MAX_SECTION_TEXTS) {
+      if (!Array.isArray(children) || children.length < 1 || children.length > V2_LIMITS.MAX_SECTION_TEXTS
+          || children.some(child => child?.type !== ComponentType.TextDisplay)) {
         throw new Error(`Section must contain 1-${V2_LIMITS.MAX_SECTION_TEXTS} TextDisplay components.`);
       }
-      if (!node.accessory) {
+      if (![ComponentType.Thumbnail, ComponentType.Button].includes(node.accessory?.type)) {
         throw new Error('Section must include a thumbnail or button accessory.');
       }
     }
@@ -418,8 +419,7 @@ export function createContainer({ accentColor = 'valorant', components = [] } = 
 
 /**
  * Wrap a Components V2 container into a Discord send or edit payload.
- * - Send payloads (`edit: false`): `{ components: [container], flags }` with NO legacy `content`/`embeds` keys.
- * - Edit payloads (`edit: true`): explicitly sets `content: null, embeds: []` to avoid legacy/V2 conflicts.
+ * Visibility is fixed by the initial reply or defer. Pure V2 edits omit legacy fields.
  */
 export function buildV2Payload(container, { ephemeral = false, edit = false, allowedMentions } = {}) {
   const containerList = Array.isArray(container) ? container : [container];
@@ -430,13 +430,11 @@ export function buildV2Payload(container, { ephemeral = false, edit = false, all
   }
   validateV2Components(containerList);
 
-  const flags = ephemeral
+  const flags = ephemeral && !edit
     ? (MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral)
     : MessageFlags.IsComponentsV2;
 
-  const payload = edit
-    ? { content: null, embeds: [], components: containerList, flags }
-    : { components: containerList, flags };
+  const payload = { components: containerList, flags };
 
   if (allowedMentions !== undefined) {
     payload.allowedMentions = allowedMentions;

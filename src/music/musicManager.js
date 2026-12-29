@@ -69,7 +69,10 @@ export function parseLavalinkNodes(env = process.env) {
       try {
         parsed = JSON.parse(rawJson);
       } catch {
-        parsed = JSON.parse(rawJson.replace(/\\+"/g, '"'));
+        // Strip only the panel's extra slashes, preserving escaped quotes inside passwords.
+        const quote = rawJson.match(/\\+"/)?.[0];
+        if (!quote) throw new Error();
+        parsed = JSON.parse(rawJson.replaceAll(quote, '"'));
       }
       if (typeof parsed === 'string') parsed = JSON.parse(parsed);
     } catch {
@@ -106,7 +109,7 @@ export function parseLavalinkNodes(env = process.env) {
         host,
         port: env?.LAVALINK_PORT || undefined,
         authorization,
-        secure: env?.LAVALINK_SECURE?.trim() || false,
+        secure: typeof env.LAVALINK_SECURE === 'string' ? env.LAVALINK_SECURE.trim() || false : env.LAVALINK_SECURE,
       },
       0,
     ),
@@ -308,8 +311,8 @@ export class MusicManager {
     if (!startup) this.nextDiscovery = Date.now() + 60_000;
     try {
       const configs = await fetchDynamicNodes(this.dynamicApi);
-      if (this.shuttingDown) return;
       for (const config of configs) {
+        if (this.shuttingDown) return;
         if (this.nodeConfigs.length >= this.staticCount + MAX_DYNAMIC_NODES) break;
         if (this.nodeConfigs.some(n => n.id === config.id || (n.host === config.host && n.port === config.port))) continue;
         this.nodeConfigs.push(config);
@@ -558,7 +561,13 @@ export class MusicManager {
       try {
         const config = await this.safeGetGuildConfig(guildId);
         if (this.idleTimers.get(guildId) !== timer || !this.isCurrent(player)) return;
-        if (config?.stay247?.enabled || (!config && this.client.db)) return;
+        if (config?.stay247?.enabled) return;
+        if (!config && this.client.db) {
+          // A transient read failure must neither disconnect a 24/7 player nor strand an empty room.
+          this.idleTimers.delete(guildId);
+          this.scheduleIdleDisconnect(guildId, emptyVoice);
+          return;
+        }
         const empty = this.countHumanListenersInPlayerChannel(player) === 0;
         if (!empty && (emptyVoice || player.playing || player.paused || player.queue.current)) return;
         await player.destroy('IdleTimeout');
@@ -597,6 +606,7 @@ export class MusicManager {
   }
 
   recordFailure(node, error) {
+    if (this.shuttingDown) return;
     const id = node?.id || node?.options?.id;
     const now = Date.now();
     const dns = this.dnsFailures.get(id) ?? { count: 0, logAfter: 0, until: 0 };
@@ -641,13 +651,14 @@ export class MusicManager {
     const delay = Math.max(backoff, (this.dnsFailures.get(nodeId)?.until ?? 0) - Date.now());
 
     const timer = setTimeout(async () => {
+      if (this.reconnectTimers.get(nodeId) !== timer) return;
       this.reconnectTimers.delete(nodeId);
       if (this.shuttingDown || node.connected || node.isNodeReconnecting) return;
       try {
         const nm = this.lavalink.nodeManager;
         // After exhausting its native retries the node removes itself.
         const target = nm.nodes.get(nodeId) ?? this.manageNode(nm.createNode?.(node.options) ?? node);
-        if (!target.connected && !target.isNodeReconnecting) await this.connectNode(target);
+        if (!target.connected && !target.isNodeReconnecting && target.socket?.readyState !== 0) await this.connectNode(target);
       } catch (error) {
         logger.warn(`Reconnect attempt failed for node ${nodeId}: ${error?.message}`);
         this.scheduleNodeReconnect(node);
@@ -1000,6 +1011,7 @@ export class MusicManager {
     if (!configs.length) return { reconnected: 0, message: `Node "${nodeId}" not found.` };
     let count = 0;
     for (const config of configs) {
+      if (this.shuttingDown) break;
       // reconnectAll destroys active players, and throws on an empty registry.
       const node = nm.nodes.get(config.id) ?? this.manageNode(nm.createNode(config));
       if (node.isNodeReconnecting || node.socket?.readyState === 0) continue;

@@ -1,5 +1,6 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags } from 'discord.js';
 import { logger } from '../utils/logger.js';
+import { Mutex } from '../utils/mutex.js';
 import {
   buildV2Payload,
   createContainer,
@@ -224,6 +225,14 @@ export function buildControlPanelPayload(player, guildConfig = null, { disabled 
   return buildV2Payload(container, { edit });
 }
 
+function panelEdit(message, player, guildConfig, disabled = false) {
+  const payload = buildControlPanelPayload(player, guildConfig, { disabled, edit: true });
+  if (!(message.flags & MessageFlags.IsComponentsV2) && (message.content || message.embeds?.length)) {
+    return { ...payload, content: null, embeds: [] };
+  }
+  return payload;
+}
+
 export class ControlPanelTracker {
   constructor() {
     this.panels = new Map();
@@ -259,12 +268,17 @@ export class ControlPanelTracker {
     if (!existing) return;
     this.panels.delete(guildId);
 
+    // A refresh that already sent its edit must finish before the final disable.
+    return Mutex.runExclusive(existing, () => this.retireMessage(client, guildId, existing, disableOnly));
+  }
+
+  async retireMessage(client, guildId, existing, disableOnly) {
     try {
       const channel = await this.resolveChannel(client, existing.channelId);
       const message = await channel?.messages?.fetch?.(existing.messageId).catch(() => null);
       if (!message) return;
 
-      const disabledPayload = buildControlPanelPayload(null, null, { disabled: true, edit: true });
+      const disabledPayload = panelEdit(message, null, null, true);
       if (disableOnly) {
         await message.edit(disabledPayload).catch(() => {});
       } else {
@@ -310,30 +324,36 @@ export class ControlPanelTracker {
     const existing = this.panels.get(player.guildId);
     if (!existing) return false;
 
-    const channel = await this.resolveChannel(client, existing.channelId);
-    const message = await channel?.messages?.fetch?.(existing.messageId).catch(() => null);
-    if (this.panels.get(player.guildId) !== existing) return false;
-    if (!message || typeof message.edit !== 'function') {
-      this.panels.delete(player.guildId);
-      return false;
-    }
+    return Mutex.runExclusive(existing, () => this.refreshMessage(client, player, guildConfig, existing));
+  }
 
-    const editPayload = buildControlPanelPayload(player, guildConfig, { edit: true });
+  async refreshMessage(client, player, guildConfig, existing) {
+    if (this.panels.get(player.guildId) !== existing) return false;
+    const channel = await this.resolveChannel(client, existing.channelId);
+    const message = await channel?.messages?.fetch?.(existing.messageId).catch(error => {
+      if (error.code === 10008 && this.panels.get(player.guildId) === existing) this.panels.delete(player.guildId);
+      return null;
+    });
+    if (this.panels.get(player.guildId) !== existing || !message?.edit) return false;
+
+    const editPayload = panelEdit(message, player, guildConfig);
     try {
       await message.edit(editPayload);
       return true;
     } catch (error) {
       // Editing a legacy pre-V2 message with Components V2 flags fails on Discord:
       // fall back cleanly by sending a new V2 panel message without crashing.
-      if (isLegacyV2EditError(error) && channel?.send && this.panels.get(player.guildId) === existing) {
+      if (!(message.flags & MessageFlags.IsComponentsV2) && isLegacyV2EditError(error)
+          && channel?.send && this.panels.get(player.guildId) === existing) {
         logger.debug(`Legacy music panel edit failed in guild ${player.guildId}; replacing with V2 panel: ${error?.message}`);
         await message.delete?.().catch(() => {});
+        if (this.panels.get(player.guildId) !== existing) return false;
         const fresh = await channel.send(buildControlPanelPayload(player, guildConfig)).catch((sendErr) => {
           logger.debug(`Fallback V2 panel send failed in guild ${player.guildId}: ${sendErr?.message}`);
           return null;
         });
         if (this.panels.get(player.guildId) !== existing) {
-          await fresh?.delete?.().catch(() => {});
+          await fresh?.delete?.().catch(() => fresh.edit(panelEdit(fresh, null, null, true)).catch(() => {}));
           return false;
         }
         if (fresh?.id) {

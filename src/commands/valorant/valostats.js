@@ -58,7 +58,7 @@ export function buildValoStatsPayload({ profile, account, mmr, matchSummary }) {
   });
 
   return buildV2Payload(container, {
-    ephemeral: true,
+    edit: true,
     allowedMentions: { parse: [] },
   });
 }

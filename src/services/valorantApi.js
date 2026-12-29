@@ -4,6 +4,7 @@ import { ExpiringMap } from '../utils/expiringMap.js';
 const MAX_BYTES = 256 * 1024;
 const MINUTE = 60_000;
 const encode = encodeURIComponent;
+const PNG_SIGNATURE = Buffer.from('89504e470d0a1a0a', 'hex');
 
 export class ValorantError extends Error {}
 
@@ -22,7 +23,13 @@ async function readBody(response, png, matches) {
     chunks.push(chunk);
   }
   const buffer = Buffer.concat(chunks, size);
-  if (png) return buffer;
+  if (png) {
+    if (!buffer.subarray(0, 8).equals(PNG_SIGNATURE) || buffer.toString('ascii', 12, 16) !== 'IHDR'
+        || buffer.toString('ascii', size - 8, size - 4) !== 'IEND') {
+      throw new ValorantError('Preview unavailable.');
+    }
+    return buffer;
+  }
   const { data } = JSON.parse(buffer.toString('utf8'));
   if (matches ? !Array.isArray(data) : !data || typeof data !== 'object' || Array.isArray(data)) {
     throw new ValorantError('VALORANT returned incomplete data.');
@@ -50,9 +57,15 @@ export function createValorantApi({ key, region = 'ap', fetchImpl = globalThis.f
       });
       if (response.status === 404) throw new ValorantError('No VALORANT data found. Check your Riot ID, region and platform.');
       if (response.status === 429) {
-        const reset = Number(response.headers.get('X-Ratelimit-Reset')) || 60;
-        const seconds = Math.max(1, Math.ceil(reset > 1e9 ? reset - Date.now() / 1000 : reset));
-        blockedUntil = Date.now() + seconds * 1000;
+        const received = Date.now();
+        const retry = response.headers.get('Retry-After');
+        const reset = Number(response.headers.get('X-Ratelimit-Reset'));
+        const delay = retry
+          ? (Number.isFinite(Number(retry)) ? Number(retry) * 1000 : Date.parse(retry) - received)
+          : reset > 1e12 ? reset - received : reset > 1e9 ? reset * 1000 - received : reset * 1000;
+        // Concurrent 429s may arrive out of order. Keep the longest outstanding cooldown.
+        blockedUntil = Math.max(blockedUntil, received + (Number.isFinite(delay) && delay > 0 ? delay : MINUTE));
+        const seconds = Math.ceil((blockedUntil - received) / 1000);
         throw new ValorantError(`VALORANT rate limit. Retry in ${seconds}s.`);
       }
       if (!response.ok) throw new ValorantError(response.status >= 500

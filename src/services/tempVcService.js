@@ -5,6 +5,7 @@ import { Mutex } from '../utils/mutex.js';
 import { logger } from '../utils/logger.js';
 
 const timers = new Map();
+const arrivals = new WeakMap();
 const withGuild = (guild, task) => Mutex.runExclusive(roomsKey(guild.id), task);
 const warn = error => logger.warn('Temporary voice channel operation failed:', error.message);
 const voice = channel => channel?.type === ChannelType.GuildVoice;
@@ -33,26 +34,43 @@ function cancelCleanup(id) {
 }
 
 // Re-read ownership and live membership after the grace period, even on startup.
-function scheduleCleanup(client, guild, id) {
+function scheduleCleanup(client, guild, id, retry = true, deleted = false) {
   cancelCleanup(id);
   const timer = setTimeout(() => {
     withGuild(guild, async () => {
-      if (timers.get(id) !== timer) return;
-      timers.delete(id);
+      if (timers.get(id) !== timer || client.stopping) return;
       const rooms = await client.db.get(roomsKey(guild.id), {});
       if (!rooms[id]?.ownerId || guild.available === false) return;
       const config = await client.db.get(configKey(guild.id));
       if (config?.lobbyId === id) return;
-      const channel = guild.channels.cache.get(id);
+      let channel = deleted ? null : guild.channels.cache.get(id);
+      if (!deleted && !channel) {
+        // A cache miss alone cannot distinguish a deleted room from missing access.
+        channel = await guild.channels.fetch(id).catch(error => {
+          if (error.code !== 10003) throw error;
+          return null;
+        });
+      }
+      // Joins cancel synchronously, even while the guild lock is held across awaits.
+      if (timers.get(id) !== timer || guild.available === false || client.stopping) return;
       if (channel) {
-        if (!voice(channel) || !empty(channel)) return;
+        if (!voice(channel) || !empty(channel) || channel.deletable === false) return;
         await channel.delete('Empty temporary squad room').catch(error => {
           if (error.code !== 10003) throw error;
         });
       }
+      // If persistence fails, retry only the record removal, never a second Discord delete.
+      deleted = true;
       delete rooms[id];
       await client.db.set(roomsKey(guild.id), rooms);
-    }).catch(warn);
+    }).catch(error => {
+      warn(error);
+      if (retry && timers.get(id) === timer && ![50001, 50013].includes(error.code)) {
+        scheduleCleanup(client, guild, id, false, deleted);
+      }
+    }).finally(() => {
+      if (timers.get(id) === timer) timers.delete(id);
+    });
   }, 5000);
   timer.unref?.();
   timers.set(id, timer);
@@ -66,7 +84,7 @@ export async function restoreTempVcs(client) {
       const rooms = await client.db.get(roomsKey(guild.id), {});
       for (const [id, room] of Object.entries(rooms)) {
         const channel = guild.channels.cache.get(id);
-        if (room.ownerId && (!channel || (voice(channel) && empty(channel)))) scheduleCleanup(client, guild, id);
+        if (room?.ownerId && (!channel || (voice(channel) && empty(channel)))) scheduleCleanup(client, guild, id);
       }
     } catch (error) { warn(error); }
   }
@@ -76,13 +94,19 @@ export async function handleTempVoice(oldState, state, client) {
   const { guild, member, channelId } = state;
   if (!client.db || oldState.channelId === channelId) return;
   cancelCleanup(channelId);
+  const arrival = Symbol();
+  if (member) arrivals.set(member, arrival);
   await withGuild(guild, async () => {
-    const rooms = await client.db.get(roomsKey(guild.id), {});
     const previous = oldState.channelId;
+    const rooms = await client.db.get(roomsKey(guild.id), {}).catch(error => {
+      if (previous) scheduleCleanup(client, guild, previous);
+      throw error;
+    });
     if (rooms[previous]?.ownerId) scheduleCleanup(client, guild, previous);
     if (!channelId || !member || member.user.bot || rooms[channelId]) return;
     const config = await client.db.get(configKey(guild.id));
-    if (config?.lobbyId !== channelId || Object.keys(rooms).length >= 25 || member.voice.channelId !== channelId) return;
+    if (config?.lobbyId !== channelId || Object.keys(rooms).length >= 25 ||
+        arrivals.get(member) !== arrival || member.voice.channelId !== channelId) return;
     if (config.categoryId && guild.channels.cache.get(config.categoryId)?.type !== ChannelType.GuildCategory) return;
     const name = config.template.replaceAll('{user}', () => member.displayName).slice(0, 100);
     const room = await guild.channels.create({
@@ -97,7 +121,7 @@ export async function handleTempVoice(oldState, state, client) {
     }
     // The member may have disconnected while the create request was pending.
     scheduleCleanup(client, guild, room.id);
-    if (member.voice.channelId !== channelId) return;
+    if (arrivals.get(member) !== arrival || member.voice.channelId !== channelId) return;
     await member.voice.setChannel(room);
     await room.send(tempPanel(room.id));
   });

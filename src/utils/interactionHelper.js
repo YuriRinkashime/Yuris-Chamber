@@ -1,7 +1,7 @@
 // interactionHelper.js
 
 import { logger } from './logger.js';
-import { MessageFlags } from 'discord.js';
+import { MessageFlags, MessageFlagsBitField } from 'discord.js';
 import { handleInteractionError, createError, ErrorTypes } from './errorHandler.js';
 import { ResponseCoordinator } from './responseCoordinator.js';
 
@@ -20,7 +20,7 @@ function sanitizeEditReplyOptions(options = {}) {
 
     const { flags, ephemeral, ...rest } = options;
 
-    if (flags && (flags & MessageFlags.IsComponentsV2)) {
+    if (flags != null && (MessageFlagsBitField.resolve(flags) & MessageFlags.IsComponentsV2)) {
         rest.flags = MessageFlags.IsComponentsV2;
     }
     return rest;
@@ -123,6 +123,9 @@ export class InteractionHelper {
                 return false;
             }
 
+            if (options.flags != null) {
+                options = { ...options, flags: MessageFlagsBitField.resolve(options.flags) & MessageFlags.Ephemeral };
+            }
             await interaction.deferReply(options);
             return true;
         } catch (error) {

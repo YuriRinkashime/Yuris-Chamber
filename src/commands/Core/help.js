@@ -157,11 +157,11 @@ export default {
         .setDescription("Displays the help menu with all available commands"),
 
     async execute(interaction, guildConfig, client) {
-        await InteractionHelper.safeDefer(interaction);
+        if (!await InteractionHelper.safeDefer(interaction)) return;
 
         const payload = await createInitialHelpMenu(client);
 
-        await InteractionHelper.safeEditReply(interaction, payload);
+        if (!await InteractionHelper.safeEditReply(interaction, payload)) return;
 
         setTimeout(async () => {
             try {
@@ -183,6 +183,6 @@ export default {
             } catch (error) {
                 logger.debug('Help menu close edit failed (interaction may have expired):', error?.message);
             }
-        }, HELP_MENU_TIMEOUT_MS);
+        }, HELP_MENU_TIMEOUT_MS).unref?.();
     },
 };
