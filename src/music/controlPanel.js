@@ -1,6 +1,17 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } from 'discord.js';
-import { getColor } from '../config/bot.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import { logger } from '../utils/logger.js';
+import {
+  buildV2Payload,
+  createContainer,
+  isLegacyV2EditError,
+  isValidHttpsUrl,
+  section,
+  separator,
+  textDisplay,
+  thumbnail,
+  truncateText,
+  validateV2Components,
+} from '../utils/componentsV2.js';
 import { getActiveFilter, getFilterPreset } from './filters.js';
 
 export const MUSIC_BUTTON_IDS = Object.freeze({
@@ -50,40 +61,20 @@ function formatRequester(requester) {
   return requester.username || requester.tag || 'Unknown';
 }
 
+function isValidLinkUrl(url) {
+  return typeof url === 'string' && url.length <= 2048 && /^https?:\/\//i.test(url) && URL.canParse(url);
+}
+
 /**
- * Validate Discord ActionRow components before sending (AGENTS.md limits:
- * label <= 45 chars, customId <= 100 chars, description <= 100 chars).
+ * Validate Discord components (both legacy ActionRow arrays and Components V2 trees)
+ * before sending (AGENTS.md limits: label <= 45, customId <= 100, description <= 100,
+ * <= 40 total components, <= 4000 total TextDisplay chars).
  */
-export function validateMusicComponents(rows) {
-  if (!Array.isArray(rows) || rows.length > 5) {
-    throw new Error('Discord messages support at most 5 action rows.');
+export function validateMusicComponents(components) {
+  if (!Array.isArray(components)) {
+    throw new Error('Components must be an array.');
   }
-  for (const row of rows) {
-    const json = typeof row?.toJSON === 'function' ? row.toJSON() : row;
-    const components = json?.components ?? [];
-    if (components.length > 5) {
-      throw new Error('ActionRow cannot contain more than 5 components.');
-    }
-    for (const component of components) {
-      if (component.label && component.label.length > 45) {
-        throw new Error(`Component label exceeds 45 chars: ${component.label}`);
-      }
-      if (component.custom_id && component.custom_id.length > 100) {
-        throw new Error(`Component customId exceeds 100 chars: ${component.custom_id}`);
-      }
-      if (Array.isArray(component.options)) {
-        for (const option of component.options) {
-          if (option.label && option.label.length > 45) {
-            throw new Error(`Option label exceeds 45 chars: ${option.label}`);
-          }
-          if (option.description && option.description.length > 100) {
-            throw new Error(`Option description exceeds 100 chars: ${option.description}`);
-          }
-        }
-      }
-    }
-  }
-  return rows;
+  return validateV2Components(components);
 }
 
 export function buildControlPanelButtons(player, { disabled = false, autoplay = false } = {}) {
@@ -154,7 +145,7 @@ export function buildControlPanelButtons(player, { disabled = false, autoplay = 
   return validateMusicComponents([row1, row2]);
 }
 
-export function buildNowPlayingEmbed(player, guildConfig = null) {
+export function buildNowPlayingContainer(player, guildConfig = null, { includeControls = false, disabled = false } = {}) {
   const track = player?.queue?.current ?? null;
   const paused = Boolean(player?.paused);
   const repeatMode = player?.repeatMode || 'off';
@@ -175,48 +166,62 @@ export function buildNowPlayingEmbed(player, guildConfig = null) {
     badges.push(`Filter: ${filterPreset.label}`);
   }
 
-  const embed = new EmbedBuilder()
-    .setColor(getColor(paused ? 'warning' : 'primary'));
+  const accentColor = !track ? 'muted' : paused ? 'warning' : 'music';
+  const body = [];
 
   if (!track) {
-    embed
-      .setTitle('Music Player · Idle')
-      .setDescription('No track is currently playing. Use `/play` to add music.')
-      .addFields({ name: 'Status', value: badges.join(' · '), inline: false });
-    return embed;
-  }
-
-  const info = track.info || {};
-  const safeTitle = String(info.title || 'Unknown Track').slice(0, 180);
-  const safeAuthor = String(info.author || 'Unknown Artist').slice(0, 100);
-  const titleLine = info.uri?.length <= 2048 && /^https?:\/\//i.test(info.uri)
-    ? `**[${safeTitle}](${info.uri})**`
-    : `**${safeTitle}**`;
-
-  const progress = buildProgressBar(player.position, info.duration, info.isStream);
-
-  embed
-    .setTitle(paused ? 'Now Playing (Paused)' : 'Now Playing')
-    .setDescription(`${titleLine}\nby ${safeAuthor}\n\n${progress}`)
-    .addFields(
-      { name: 'Requested by', value: String(formatRequester(track.requester)).slice(0, 1024), inline: true },
-      { name: 'Up Next', value: `${queueLength} track${queueLength === 1 ? '' : 's'}`, inline: true },
-      { name: 'Mode', value: badges.join(' · '), inline: false },
+    body.push(
+      textDisplay('### Music Player · Idle\nNo track is currently playing. Use `/play` to add music.'),
     );
+  } else {
+    const info = track.info || {};
+    const safeTitle = truncateText(info.title || 'Unknown Track', 180);
+    const safeAuthor = truncateText(info.author || 'Unknown Artist', 100);
+    const titleLine = isValidLinkUrl(info.uri)
+      ? `**[${safeTitle}](${info.uri})**`
+      : `**${safeTitle}**`;
+    const progress = buildProgressBar(player.position, info.duration, info.isStream);
+    const requester = truncateText(formatRequester(track.requester), 120);
+    const heading = paused ? '### Now Playing · Paused' : '### Now Playing';
+    const metaLine = `Requested by ${requester} · Up Next: **${queueLength}** track${queueLength === 1 ? '' : 's'}`;
 
-  if (info.artworkUrl?.length <= 2048 && /^https?:\/\//i.test(info.artworkUrl) && URL.canParse(info.artworkUrl)) {
-    embed.setThumbnail(info.artworkUrl);
+    if (isValidHttpsUrl(info.artworkUrl)) {
+      body.push(
+        section(
+          [
+            `${heading}\n${titleLine}\nby ${safeAuthor}`,
+            progress,
+            metaLine,
+          ],
+          thumbnail(info.artworkUrl, safeTitle),
+        ),
+      );
+    } else {
+      body.push(
+        textDisplay(`${heading}\n${titleLine}\nby ${safeAuthor}\n\n${progress}\n${metaLine}`),
+      );
+    }
   }
 
-  return embed;
+  body.push(separator());
+  body.push(textDisplay(`-# ${badges.join(' · ')}`, 300));
+
+  if (includeControls) {
+    body.push(separator());
+    body.push(...buildControlPanelButtons(player, { disabled, autoplay }));
+  }
+
+  return createContainer({ accentColor, components: body });
 }
 
-export function buildControlPanelPayload(player, guildConfig = null, { disabled = false } = {}) {
-  const autoplay = Boolean(player?.getData?.('autoplay') ?? guildConfig?.autoplay);
-  return {
-    embeds: [buildNowPlayingEmbed(player, guildConfig)],
-    components: buildControlPanelButtons(player, { disabled, autoplay }),
-  };
+export function buildNowPlayingPayload(player, guildConfig = null, { ephemeral = false, edit = false } = {}) {
+  const container = buildNowPlayingContainer(player, guildConfig, { includeControls: false });
+  return buildV2Payload(container, { ephemeral, edit });
+}
+
+export function buildControlPanelPayload(player, guildConfig = null, { disabled = false, edit = false } = {}) {
+  const container = buildNowPlayingContainer(player, guildConfig, { includeControls: true, disabled });
+  return buildV2Payload(container, { edit });
 }
 
 export class ControlPanelTracker {
@@ -259,13 +264,12 @@ export class ControlPanelTracker {
       const message = await channel?.messages?.fetch?.(existing.messageId).catch(() => null);
       if (!message) return;
 
+      const disabledPayload = buildControlPanelPayload(null, null, { disabled: true, edit: true });
       if (disableOnly) {
-        const disabledButtons = buildControlPanelButtons(null, { disabled: true });
-        await message.edit({ components: disabledButtons }).catch(() => {});
+        await message.edit(disabledPayload).catch(() => {});
       } else {
         await message.delete().catch(async () => {
-          const disabledButtons = buildControlPanelButtons(null, { disabled: true });
-          await message.edit({ components: disabledButtons }).catch(() => {});
+          await message.edit(disabledPayload).catch(() => {});
         });
       }
     } catch (error) {
@@ -290,7 +294,8 @@ export class ControlPanelTracker {
         return null;
       });
       if (this.pending.get(guildId) !== token) {
-        await message?.delete?.().catch(() => message.edit({ components: [] }).catch(() => {}));
+        const disabledPayload = buildControlPanelPayload(null, null, { disabled: true, edit: true });
+        await message?.delete?.().catch(() => message.edit(disabledPayload).catch(() => {}));
         return null;
       }
       if (message?.id) this.set(guildId, textChannelId, message.id);
@@ -313,9 +318,34 @@ export class ControlPanelTracker {
       return false;
     }
 
-    const payload = buildControlPanelPayload(player, guildConfig);
-    await message.edit(payload).catch(() => {});
-    return true;
+    const editPayload = buildControlPanelPayload(player, guildConfig, { edit: true });
+    try {
+      await message.edit(editPayload);
+      return true;
+    } catch (error) {
+      // Editing a legacy pre-V2 message with Components V2 flags fails on Discord:
+      // fall back cleanly by sending a new V2 panel message without crashing.
+      if (isLegacyV2EditError(error) && channel?.send && this.panels.get(player.guildId) === existing) {
+        logger.debug(`Legacy music panel edit failed in guild ${player.guildId}; replacing with V2 panel: ${error?.message}`);
+        await message.delete?.().catch(() => {});
+        const fresh = await channel.send(buildControlPanelPayload(player, guildConfig)).catch((sendErr) => {
+          logger.debug(`Fallback V2 panel send failed in guild ${player.guildId}: ${sendErr?.message}`);
+          return null;
+        });
+        if (this.panels.get(player.guildId) !== existing) {
+          await fresh?.delete?.().catch(() => {});
+          return false;
+        }
+        if (fresh?.id) {
+          this.set(player.guildId, existing.channelId, fresh.id);
+          return true;
+        }
+        this.panels.delete(player.guildId);
+        return false;
+      }
+      logger.debug(`Failed to refresh music control panel in guild ${player.guildId}: ${error?.message}`);
+      return false;
+    }
   }
 }
 
@@ -337,7 +367,7 @@ export async function clearVoiceChannelStatus(client, voiceChannelId) {
   return updateVoiceChannelStatus(client, voiceChannelId, '');
 }
 
-export function buildQueueEmbed(player, requestedPage = 1, pageSize = 10) {
+export function buildQueuePayload(player, requestedPage = 1, pageSize = 10, { ephemeral = false, edit = false } = {}) {
   const current = player?.queue?.current ?? null;
   const tracks = Array.isArray(player?.queue?.tracks) ? player.queue.tracks : [];
   pageSize = Math.max(1, Math.min(10, Math.floor(Number(pageSize) || 10)));
@@ -347,29 +377,36 @@ export function buildQueueEmbed(player, requestedPage = 1, pageSize = 10) {
   const slice = tracks.slice(start, start + pageSize);
 
   const totalQueueMs = tracks.reduce((sum, track) => sum + (Number(track?.info?.duration) || 0), 0);
+  const currentTitle = current ? truncateText(current.info?.title || 'Unknown', 120) : null;
   const currentLine = current
-    ? `**Now Playing:** ${String(current.info?.title || 'Unknown').slice(0, 120)} \`[${current.info?.isStream ? 'LIVE' : formatTrackDuration(current.info?.duration)}]\``
+    ? `**Now Playing:** ${currentTitle} \`[${current.info?.isStream ? 'LIVE' : formatTrackDuration(current.info?.duration)}]\``
     : '**Now Playing:** Nothing';
 
   const queueLines = slice.length
     ? slice.map((track, idx) => {
         const position = start + idx + 1;
-        const title = String(track?.info?.title || 'Unknown').slice(0, 90);
+        const title = truncateText(track?.info?.title || 'Unknown', 90);
         const dur = track?.info?.isStream ? 'LIVE' : formatTrackDuration(track?.info?.duration);
         return `\`${position}.\` ${title} \`[${dur}]\``;
       })
     : ['*The queue is currently empty.*'];
 
-  const embed = new EmbedBuilder()
-    .setTitle('Music Queue')
-    .setColor(getColor('primary'))
-    .setDescription(`${currentLine}\n\n${queueLines.join('\n')}`)
-    .addFields(
-      { name: 'Tracks Queued', value: String(tracks.length), inline: true },
-      { name: 'Queue Duration', value: formatTrackDuration(totalQueueMs), inline: true },
-      { name: 'Loop', value: formatRepeatLabel(player?.repeatMode || 'off').replace('Loop: ', ''), inline: true },
-    )
-    .setFooter({ text: `Page ${page} of ${totalPages}` });
+  const footerText = `-# Tracks Queued: ${tracks.length} · Queue Duration: ${formatTrackDuration(totalQueueMs)} · ${formatRepeatLabel(player?.repeatMode || 'off')} · Page ${page} of ${totalPages}`;
 
-  return { embed, page, totalPages };
+  const container = createContainer({
+    accentColor: 'music',
+    components: [
+      textDisplay(`### Music Queue\n${currentLine}`, 400),
+      separator(),
+      textDisplay(queueLines.join('\n'), 3000),
+      separator(),
+      textDisplay(footerText, 300),
+    ],
+  });
+
+  return {
+    ...buildV2Payload(container, { ephemeral, edit }),
+    page,
+    totalPages,
+  };
 }

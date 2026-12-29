@@ -48,10 +48,10 @@ export default {
     party.busy = true;
     try {
       if (action === 'close') {
-        await interaction.update(partyCard(party, 'Closed'));
+        await interaction.update(partyCard(party, 'Closed', { edit: true }));
         client.lfgParties.delete(id);
       } else {
-        await interaction.update(partyCard({ ...party, members: next }));
+        await interaction.update(partyCard({ ...party, members: next }, undefined, { edit: true }));
         party.members = next;
       }
     } finally {

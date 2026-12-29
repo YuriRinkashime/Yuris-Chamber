@@ -1,9 +1,14 @@
-import { createEmbed } from '../../utils/embeds.js';
 import { createButton, getPaginationRow } from '../../utils/components.js';
+import {
+    buildV2Payload,
+    createContainer,
+    separator,
+    textDisplay,
+} from '../../utils/componentsV2.js';
 import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
-import { Collection, ActionRowBuilder, MessageFlags } from 'discord.js';
+import { Collection, ActionRowBuilder } from 'discord.js';
 import { logger } from '../../utils/logger.js';
 import { handleInteractionError } from '../../utils/errorHandler.js';
 
@@ -35,6 +40,7 @@ const CATEGORY_ICONS = {
     "Join To Create": "🔌",
     Verification: "✅",
     Config: "⚙️",
+    Valorant: "🎯",
 };
 
 function formatCategoryName(rawCategory) {
@@ -117,7 +123,24 @@ function normalizeCommandData(command) {
     };
 }
 
-async function createCategoryCommandsMenu(category, client) {
+function chunkLines(lines, maxChunkChars = 1500) {
+    const chunks = [];
+    let current = '';
+
+    for (const line of lines) {
+        const next = current ? `${current}\n${line}` : line;
+        if (next.length > maxChunkChars && current) {
+            chunks.push(current);
+            current = line;
+        } else {
+            current = next;
+        }
+    }
+    if (current) chunks.push(current);
+    return chunks;
+}
+
+export async function createCategoryCommandsMenu(category, client, { edit = false } = {}) {
     const categoryName = formatCategoryName(category);
     const icon = CATEGORY_ICONS[categoryName] || "🔍";
 
@@ -166,58 +189,28 @@ async function createCategoryCommandsMenu(category, client) {
         logger.error('Error fetching registered commands:', error);
     }
 
-    const embed = createEmbed({
-        title: `${icon} ${categoryName} Commands`,
-        description: categoryCommands.length > 0
-            ? `Click any command mention below to use it.`
-            : `No commands found in the **${categoryName}** category.`
-    });
+    const headerSubtitle = categoryCommands.length > 0
+        ? 'Click any command mention below to use it.'
+        : `No commands found in the **${categoryName}** category.`;
+
+    const parts = [
+        textDisplay(`### ${icon} ${categoryName} Commands\n${headerSubtitle}`, 300),
+    ];
 
     if (categoryCommands.length > 0) {
-        const commandMentions = categoryCommands
-            .map((cmd) => {
-                const registeredCmd = registeredCommands.get(cmd.baseName);
-                if (registeredCmd && registeredCmd.id) {
-                    return `</${cmd.displayName}:${registeredCmd.id}> · ${cmd.description}`;
-                }
-                return `\`/${cmd.displayName}\` · ${cmd.description}`;
-            })
-            .join("\n");
-
-        const maxLength = 1000;
-        if (commandMentions.length <= maxLength) {
-            embed.addFields({
-                name: "Commands",
-                value: commandMentions,
-                inline: false,
-            });
-        } else {
-            const chunks = [];
-            let currentChunk = "";
-            const lines = commandMentions.split("\n");
-
-            for (const line of lines) {
-                if ((currentChunk + "\n" + line).length > maxLength) {
-                    if (currentChunk) chunks.push(currentChunk);
-                    currentChunk = line;
-                } else {
-                    currentChunk += (currentChunk ? "\n" : "") + line;
-                }
+        const lines = categoryCommands.map((cmd) => {
+            const registeredCmd = registeredCommands.get(cmd.baseName);
+            if (registeredCmd && registeredCmd.id) {
+                return `</${cmd.displayName}:${registeredCmd.id}> · ${cmd.description}`;
             }
-            if (currentChunk) chunks.push(currentChunk);
+            return `\`/${cmd.displayName}\` · ${cmd.description}`;
+        });
 
-            chunks.forEach((chunk, index) => {
-                embed.addFields({
-                    name: `Commands (Part ${index + 1})`,
-                    value: chunk,
-                    inline: false,
-                });
-            });
+        parts.push(separator());
+        for (const chunk of chunkLines(lines, 1600)) {
+            parts.push(textDisplay(chunk, 1800));
         }
     }
-
-    embed.setFooter({ text: FOOTER_TEXT });
-    embed.setTimestamp();
 
     const backButton = createButton(
         BACK_BUTTON_ID,
@@ -226,17 +219,24 @@ async function createCategoryCommandsMenu(category, client) {
         "⬅️",
         false,
     );
-
     const buttonRow = new ActionRowBuilder().addComponents(backButton);
 
-    return {
-        embeds: [embed],
-        components: [buttonRow],
-    };
+    parts.push(
+        separator(),
+        buttonRow,
+        textDisplay(`-# ${FOOTER_TEXT}`, 100),
+    );
+
+    const container = createContainer({
+        accentColor: 'yuri',
+        components: parts,
+    });
+
+    return buildV2Payload(container, { edit });
 }
 
-export async function createAllCommandsMenu(page = 1, client) {
-    const commandsPerPage = 45;
+export async function createAllCommandsMenu(page = 1, client, { edit = false } = {}) {
+    const commandsPerPage = 30;
     const allCommands = [];
 
     const commandsPath = path.join(__dirname, "../../commands");
@@ -295,19 +295,18 @@ export async function createAllCommandsMenu(page = 1, client) {
         logger.error('Error fetching registered commands:', error);
     }
 
-    const totalPages = Math.ceil(allCommands.length / commandsPerPage);
+    const totalPages = Math.max(1, Math.ceil(allCommands.length / commandsPerPage));
     page = Math.max(1, Math.min(totalPages, Math.floor(Number(page) || 1)));
     const startIndex = (page - 1) * commandsPerPage;
     const endIndex = startIndex + commandsPerPage;
     const pageCommands = allCommands.slice(startIndex, endIndex);
 
-    const embed = createEmbed({
-        title: "📋 All Commands",
-        description: `Browse every available command in one list. Use the page buttons below to move through the full set.`
-    });
-
-    embed.setFooter({ text: FOOTER_TEXT });
-    embed.setTimestamp();
+    const parts = [
+        textDisplay(
+            '### 📋 All Commands\nBrowse every available command in one list. Use the page buttons below to move through the full set.',
+            300,
+        ),
+    ];
 
     if (pageCommands.length > 0) {
         const commandMentions = pageCommands.map((cmd) => {
@@ -318,33 +317,16 @@ export async function createAllCommandsMenu(page = 1, client) {
             return `\`/${cmd.displayName}\` · ${cmd.category}`;
         });
 
-        const columnCount = pageCommands.length > 20 ? 3 : (pageCommands.length > 10 ? 2 : 1);
-        const chunkSize = Math.ceil(commandMentions.length / columnCount);
-
-        for (let i = 0; i < columnCount; i++) {
-            const chunk = commandMentions
-                .slice(i * chunkSize, (i + 1) * chunkSize)
-                .join("\n");
-
-            if (!chunk) continue;
-
-            embed.addFields({
-                name: i === 0 ? `Commands (Page ${page})` : "Commands (cont.)",
-                value: chunk,
-                inline: columnCount > 1,
-            });
+        parts.push(separator());
+        for (const chunk of chunkLines(commandMentions, 1600)) {
+            parts.push(textDisplay(chunk, 1800));
         }
     }
 
-    const components = [];
+    parts.push(separator());
 
     if (totalPages > 1) {
-        const paginationRow = getPaginationRow(
-            PAGINATION_PREFIX,
-            page,
-            totalPages,
-        );
-        components.push(paginationRow);
+        parts.push(getPaginationRow(PAGINATION_PREFIX, page, totalPages));
     }
 
     const backButton = createButton(
@@ -354,13 +336,16 @@ export async function createAllCommandsMenu(page = 1, client) {
         "⬅️",
         false,
     );
+    parts.push(new ActionRowBuilder().addComponents(backButton));
+    parts.push(textDisplay(`-# Page ${page} of ${totalPages} · ${FOOTER_TEXT}`, 120));
 
-    const buttonRow = new ActionRowBuilder().addComponents(backButton);
-    components.push(buttonRow);
+    const container = createContainer({
+        accentColor: 'yuri',
+        components: parts,
+    });
 
     return {
-        embeds: [embed],
-        components,
+        ...buildV2Payload(container, { edit }),
         currentPage: page,
         totalPages,
     };
@@ -377,17 +362,11 @@ export const helpCategorySelectMenu = {
             const selectedCategory = interaction.values[0];
 
             if (selectedCategory === ALL_COMMANDS_ID) {
-                const { embeds, components } = await createAllCommandsMenu(1, client);
-                await interaction.editReply({
-                    embeds,
-                    components,
-                });
+                const { content, embeds, components, flags } = await createAllCommandsMenu(1, client, { edit: true });
+                await interaction.editReply({ content, embeds, components, flags });
             } else {
-                const { embeds, components } = await createCategoryCommandsMenu(selectedCategory, client);
-                await interaction.editReply({
-                    embeds,
-                    components,
-                });
+                const payload = await createCategoryCommandsMenu(selectedCategory, client, { edit: true });
+                await interaction.editReply(payload);
             }
         } catch (error) {
             if (error?.code === 40060 || error?.code === 10062) {

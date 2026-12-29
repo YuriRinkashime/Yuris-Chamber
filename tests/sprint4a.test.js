@@ -4,6 +4,7 @@ import { InteractionContextType, MessageFlags, PermissionFlagsBits } from 'disco
 import { LavalinkNode } from 'lavalink-client';
 import { envFlag } from '../src/config/env.js';
 import { AGENTS, AGENTS_BY_ROLE, BENCHED_MAPS, COMP_MAPS, MAPS, WEAPONS } from '../src/config/valorant.js';
+import { extractV2InteractiveComponents } from '../src/utils/componentsV2.js';
 import valorant from '../src/commands/valorant/valorant.js';
 import lfg from '../src/commands/valorant/lfg.js';
 import scrim, { mapPool, splitTeams } from '../src/commands/valorant/scrim.js';
@@ -251,14 +252,15 @@ test('Sprint 4A | guild LFG enforces slots, permissions, roster-only pings, leav
   assert.deepEqual(lfg.data.toJSON().contexts, [InteractionContextType.Guild]);
   assert.equal((await create({ guildId: null })).flags, MessageFlags.Ephemeral);
   const card = await create();
+  assert.ok(card.flags & MessageFlags.IsComponentsV2);
   assert.deepEqual(card.allowedMentions.parse, []);
-  const buttons = card.components[0].components;
+  const buttons = extractV2InteractiveComponents(card);
   assert.deepEqual(buttons.map(b => b.label), ['Join', 'Leave', 'Ping Party', 'Close']);
   assert.ok(buttons.every(b => b.label.length <= 45 && b.custom_id.length <= 100 && b.custom_id.startsWith('lfg:')));
   const party = client.lfgParties.get('party');
   assert.equal((await click('join', 'guest', { guildId: 'elsewhere' })).flags, MessageFlags.Ephemeral);
   const joined = await click('join', 'guest');
-  assert.ok(joined.components[0].components[0].disabled);
+  assert.ok(extractV2InteractiveComponents(joined)[0].disabled);
   assert.match((await click('join', 'guest')).content, /already/);
   assert.match((await click('join', 'other')).content, /full/);
   assert.deepEqual(party.members, ['leader', 'guest']);
@@ -270,7 +272,8 @@ test('Sprint 4A | guild LFG enforces slots, permissions, roster-only pings, leav
   await assert.rejects(click('join', 'guest', { update: async () => { throw new Error('edit failed'); } }));
   assert.deepEqual(party.members, ['leader']);
   const closed = await click('close', 'staff', { memberPermissions: { has: bit => bit === PermissionFlagsBits.ManageGuild } });
-  assert.deepEqual(closed.components, []);
+  assert.ok(closed.flags & MessageFlags.IsComponentsV2);
+  assert.deepEqual(extractV2InteractiveComponents(closed), []);
   assert.equal(client.lfgParties.size, 0);
   assert.equal((await click('join', 'other')).flags, MessageFlags.Ephemeral);
 });
@@ -285,7 +288,8 @@ test('Sprint 4A | LFG removes expired cards at 30 minutes and refuses to exceed 
   await sweepParties(client, expiresAt);
   assert.equal(client.lfgParties.size, 0);
   assert.equal(edits[0][0], 'card');
-  assert.deepEqual(edits[0][1].components, []);
+  assert.ok(edits[0][1].flags & MessageFlags.IsComponentsV2);
+  assert.deepEqual(extractV2InteractiveComponents(edits[0][1]), []);
   for (let i = 0; i < PARTY_LIMIT; i++) client.lfgParties.set(i, {});
   assert.equal((await create()).flags, MessageFlags.Ephemeral);
   assert.equal(client.lfgParties.size, PARTY_LIMIT);

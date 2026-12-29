@@ -1,6 +1,6 @@
 import { InteractionContextType, SlashCommandBuilder } from 'discord.js';
 import { prepareMusicCommand, checkMusicCommandAccess } from '../../music/helpers.js';
-import { buildQueueEmbed } from '../../music/controlPanel.js';
+import { buildQueuePayload } from '../../music/controlPanel.js';
 
 export default {
   slashOnly: true,
@@ -29,7 +29,7 @@ export default {
     }
 
     const requestedPage = interaction.options.getInteger('page') ?? 1;
-    const { embed } = buildQueueEmbed(check.player, requestedPage);
-    return interaction.editReply({ embeds: [embed] });
+    const { components, flags } = buildQueuePayload(check.player, requestedPage);
+    return interaction.editReply({ components, flags });
   },
 };

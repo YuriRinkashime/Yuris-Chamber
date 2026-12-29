@@ -11,6 +11,7 @@ import { isPrefixRestrictedCommand } from '../src/config/commands/prefixRestrict
 import { loadCommands } from '../src/handlers/loaders/commandLoader.js';
 import interactionCreate from '../src/events/interactionCreate.js';
 import voice from '../src/events/voiceStateUpdate.js';
+import { extractV2Text } from '../src/utils/componentsV2.js';
 import confirm from '../src/interactions/buttons/serveraudit/confirm.js';
 import ranklink from '../src/commands/valorant/ranklink.js';
 import valostats from '../src/commands/valorant/valostats.js';
@@ -143,7 +144,9 @@ test('Linked stats, hierarchy guards, fresh role sync and persistent 15 minute c
   await link();
   assert.deepEqual(await client.db.get(key), { ...profile, region: 'na', platform: 'console', lastRank: rank, updatedAt: 1000 });
   assert.match((await ranklink.execute(interaction('view'))).content, /Two Words#PH/);
-  assert.match((await valostats.execute(interaction())).content, /Level 55.*Gold 2.*45 RR.*Diamond 1.*3W 2L.*20\/10\/5/s);
+  const statsPayload = await valostats.execute(interaction());
+  assert.equal(statsPayload.flags, MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral);
+  assert.match(extractV2Text(statsPayload), /Level 55.*Gold 2.*45 RR.*Diamond 1.*3W 2L.*20\/10\/5/s);
   rank = 'Platinum 1';
   guild.roles.cache.set('target', { id: 'target', name: 'Platinum', position: 8 });
   member.roles.cache.set('old', { id: 'old', name: 'Gold', position: 1 });
@@ -300,7 +303,7 @@ test('Leaderboard paginates normalized guild XP, reports off-page rank and never
   const key = getUserLevelKey(guild.id, 'caller');
   await client.db.set(key, { level: 1, total_xp: 50 });
   for (let j = 1; j <= 11; j++) await client.db.set(getUserLevelKey(guild.id, j), { level: 2, totalXp: 200 + j });
-  const run = async page => (await leaderboard.execute(interaction('', { page }))).content;
+  const run = async page => extractV2Text(await leaderboard.execute(interaction('', { page })));
   const list = t.mock.method(client.db, 'list', async () => { throw new Error('storage offline'); });
   await assert.rejects(run(1), /storage offline/);
   list.mock.restore();

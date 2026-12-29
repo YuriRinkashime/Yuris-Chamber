@@ -13,7 +13,7 @@ export function riotOptions(builder, required) {
     .addStringOption(o => o.setName('platform').setDescription('Platform').addChoices(...choices(['pc', 'console'])));
 }
 
-export async function withRiotAccount(i, action) {
+export async function withRiotAccount(i, action, { formatStats: statsFormatter = null } = {}) {
   if (!i.deferred) await i.deferReply({ flags: MessageFlags.Ephemeral });
   const api = i.client.valorantApi ?? getValorantApi();
   const db = i.client.db;
@@ -56,7 +56,7 @@ export async function withRiotAccount(i, action) {
     if (typeof rank !== 'string' || !rank || (mmr.puuid && mmr.puuid !== profile.puuid)) {
       return 'No matching rank data is available.';
     }
-    if (action === 'stats') return formatStats(api, profile, account, mmr);
+    if (action === 'stats') return formatStats(api, profile, account, mmr, statsFormatter);
     if (sync) {
       const problem = await syncRoles(i, rank);
       if (problem) return problem;
@@ -67,8 +67,11 @@ export async function withRiotAccount(i, action) {
   };
 
   try {
-    const content = action === 'stats' ? await run() : await Mutex.runExclusive(getRankSyncKey(i.user.id), run);
-    return i.editReply({ content, allowedMentions: { parse: [] } });
+    const result = action === 'stats' ? await run() : await Mutex.runExclusive(getRankSyncKey(i.user.id), run);
+    if (typeof result === 'string') {
+      return i.editReply({ content: result, allowedMentions: { parse: [] } });
+    }
+    return i.editReply(result);
   } catch (error) {
     if (!(error instanceof ValorantError)) throw error;
     return i.editReply({ content: error.message });
@@ -96,34 +99,48 @@ async function syncRoles({ guild, member }, rank) {
   for (const role of old) await member.roles.remove(role.id);
 }
 
-async function formatStats(api, profile, account, mmr) {
-  const rows = [
-    `**${profile.name}#${profile.tag}** · ${profile.region} / ${profile.platform} · Level ${account.account_level ?? '—'}`,
-    `**${mmr.current.tier.name}** · ${mmr.current.rr ?? '—'} RR · Peak ${mmr.peak?.tier?.name ?? '—'}`,
-  ];
+async function formatStats(api, profile, account, mmr, statsFormatter = null) {
+  const matchSummary = { wins: 0, losses: 0, kills: 0, deaths: 0, assists: 0, results: [], error: null };
   try {
     const matches = await api.matches(profile);
-    let wins = 0, losses = 0, kills = 0, deaths = 0, assists = 0;
-    const results = [];
     for (const match of matches.slice(0, 5)) {
       const players = match?.players?.all_players;
       if (!Array.isArray(players)) continue;
       const player = players.find(p => p?.puuid === profile.puuid);
       if (!player?.stats) continue;
       const team = match.teams?.[player.team?.toLowerCase()];
-      if (team?.has_won) { wins++; results.push('W'); }
-      else if (team?.has_won === false && (team.rounds_won == null || team.rounds_won !== team.rounds_lost)) { losses++; results.push('L'); }
-      else results.push('–');
-      kills += player.stats.kills ?? 0;
-      deaths += player.stats.deaths ?? 0;
-      assists += player.stats.assists ?? 0;
+      if (team?.has_won) { matchSummary.wins++; matchSummary.results.push('W'); }
+      else if (team?.has_won === false && (team.rounds_won == null || team.rounds_won !== team.rounds_lost)) {
+        matchSummary.losses++;
+        matchSummary.results.push('L');
+      } else {
+        matchSummary.results.push('–');
+      }
+      matchSummary.kills += player.stats.kills ?? 0;
+      matchSummary.deaths += player.stats.deaths ?? 0;
+      matchSummary.assists += player.stats.assists ?? 0;
     }
-    rows.push(results.length
-      ? `Last ${results.length} · ${results.join(' ')} (${wins}W ${losses}L) · K/D/A ${kills}/${deaths}/${assists}`
-      : 'No recent matches.');
   } catch (error) {
     if (!(error instanceof ValorantError)) throw error;
-    rows.push(`Recent matches unavailable. ${error.message}`);
+    matchSummary.error = error.message;
+  }
+
+  if (typeof statsFormatter === 'function') {
+    return statsFormatter({ profile, account, mmr, matchSummary });
+  }
+
+  const rows = [
+    `**${profile.name}#${profile.tag}** · ${profile.region} / ${profile.platform} · Level ${account.account_level ?? '—'}`,
+    `**${mmr.current.tier.name}** · ${mmr.current.rr ?? '—'} RR · Peak ${mmr.peak?.tier?.name ?? '—'}`,
+  ];
+  if (matchSummary.error) {
+    rows.push(`Recent matches unavailable. ${matchSummary.error}`);
+  } else if (matchSummary.results.length) {
+    rows.push(
+      `Last ${matchSummary.results.length} · ${matchSummary.results.join(' ')} (${matchSummary.wins}W ${matchSummary.losses}L) · K/D/A ${matchSummary.kills}/${matchSummary.deaths}/${matchSummary.assists}`,
+    );
+  } else {
+    rows.push('No recent matches.');
   }
   return rows.join('\n');
 }

@@ -2,7 +2,7 @@ import { EmbedBuilder, MessageFlags } from 'discord.js';
 import { getColor } from '../../../config/bot.js';
 import {
   MUSIC_BUTTON_IDS,
-  buildQueueEmbed,
+  buildQueuePayload,
   clearVoiceChannelStatus,
 } from '../../../music/controlPanel.js';
 import { checkMusicCommandAccess, getNextRepeatMode } from '../../../music/helpers.js';
@@ -194,8 +194,8 @@ export default [
       }
 
       const page = Number(args[0]) || 1;
-      const { embed } = buildQueueEmbed(check.player, page);
-      return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+      const { components, flags } = buildQueuePayload(check.player, page, 10, { ephemeral: true });
+      return interaction.reply({ components, flags });
     },
   },
 ];

@@ -1,5 +1,12 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import { logger } from '../utils/logger.js';
+import {
+  buildV2Payload,
+  createContainer,
+  separator,
+  textDisplay,
+  truncateText,
+} from '../utils/componentsV2.js';
 
 export const PARTY_LIMIT = 500;
 export const PARTY_TTL = 30 * 60_000;
@@ -11,31 +18,68 @@ const actions = [
   ['close', 'Close', ButtonStyle.Danger],
 ];
 
-export function partyCard(party, status) {
-  const remaining = party.capacity - party.members.length;
+export function partyCard(party, status, { edit = false } = {}) {
+  const remaining = Math.max(0, party.capacity - party.members.length);
   const state = status ?? (remaining ? `${remaining} open` : 'Full');
-  const embed = new EmbedBuilder()
-    .setColor(status ? 0x808080 : 0xff4655)
-    .setTitle(`${party.mode} · ${party.region} · ${state}`)
-    .setDescription(`**${party.minRank} – ${party.maxRank}**\nLeader <@${party.leader}>`)
-    .addFields({
-      name: `Party · ${party.members.length}/${party.capacity}`,
-      value: party.members.map(id => `<@${id}>`).join(' '),
-    });
-  if (party.note) embed.addFields({ name: 'Note', value: `> ${party.note}` });
-  const components = [];
+
+  const slotLines = [];
+  for (let i = 0; i < party.capacity; i++) {
+    const memberId = party.members[i];
+    if (memberId) {
+      const tag = memberId === party.leader ? ' *(Leader)*' : '';
+      slotLines.push(`\`${i + 1}.\` <@${memberId}>${tag}`);
+    } else if (!status) {
+      slotLines.push(`\`${i + 1}.\` _Open slot_`);
+    }
+  }
+
+  const rosterParts = [
+    `**Party Roster · ${party.members.length}/${party.capacity}**`,
+    ...slotLines,
+  ];
+  if (party.note) {
+    rosterParts.push(`> ${truncateText(party.note, 300)}`);
+  }
+  rosterParts.push(
+    status
+      ? `-# Status: ${status}`
+      : `-# Expires <t:${Math.floor(party.expiresAt / 1000)}:R>`,
+  );
+
+  const containerParts = [
+    textDisplay(
+      `### ${party.mode} · ${party.region} · ${state}\n**Rank:** ${party.minRank} – ${party.maxRank} · **Leader:** <@${party.leader}>`,
+      400,
+    ),
+    separator(),
+    textDisplay(rosterParts.join('\n'), 2000),
+  ];
+
   if (!status) {
-    embed.addFields({ name: 'Expires', value: `<t:${Math.floor(party.expiresAt / 1000)}:R>` });
     const row = new ActionRowBuilder();
     for (const [action, label, style] of actions) {
       const id = `lfg:${action}:${party.id}`;
       if (id.length > 100 || label.length > 45) throw new Error('Invalid LFG button');
-      row.addComponents(new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style)
-        .setDisabled(action === 'join' && !remaining));
+      row.addComponents(
+        new ButtonBuilder()
+          .setCustomId(id)
+          .setLabel(label)
+          .setStyle(style)
+          .setDisabled(action === 'join' && !remaining),
+      );
     }
-    components.push(row.toJSON());
+    containerParts.push(separator(), row);
   }
-  return { embeds: [embed], components, allowedMentions: { parse: [] } };
+
+  const container = createContainer({
+    accentColor: status ? 'muted' : 'valorant',
+    components: containerParts,
+  });
+
+  return buildV2Payload(container, {
+    edit,
+    allowedMentions: { parse: [] },
+  });
 }
 
 export async function sweepParties(client, now = Date.now()) {
@@ -49,7 +93,7 @@ export async function sweepParties(client, now = Date.now()) {
   for (const party of expired) {
     try {
       const channel = client.channels?.cache.get(party.channelId);
-      await channel?.messages.edit(party.messageId, partyCard(party, 'Expired'));
+      await channel?.messages.edit(party.messageId, partyCard(party, 'Expired', { edit: true }));
     } catch (error) {
       logger.debug(`Cannot retire LFG card ${party.id}: ${error.message}`);
     }

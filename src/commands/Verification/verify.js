@@ -2,7 +2,6 @@ import {
   SlashCommandBuilder,
   PermissionFlagsBits,
   ChannelType,
-  EmbedBuilder,
   ActionRowBuilder,
   StringSelectMenuBuilder,
   MessageFlags,
@@ -14,6 +13,13 @@ import {
   slugValue,
 } from '../../services/verifyConfig.js';
 import { patchGuildConfig } from '../../services/config/guildConfig.js';
+import {
+  buildV2Payload,
+  createContainer,
+  separator,
+  textDisplay,
+  truncateText,
+} from '../../utils/componentsV2.js';
 
 function ageMenu(config) {
   return new ActionRowBuilder().addComponents(
@@ -21,14 +27,52 @@ function ageMenu(config) {
       .setCustomId('verify_age')
       .setPlaceholder('Select your age...')
       .addOptions(
-        config.ages.map((o) => ({
-          label: o.label.slice(0, 100),
-          value: o.value,
+        config.ages.slice(0, 25).map((o) => ({
+          label: truncateText(o.label, 45),
+          value: String(o.value).slice(0, 100),
           emoji: o.emoji || undefined,
-          description: o.description,
+          description: o.description ? truncateText(o.description, 100) : undefined,
         })),
       ),
   );
+}
+
+export function buildVerifyPanelPayload(cfg) {
+  const title = truncateText(cfg.panelTitle || '✅ Server Verification', 200);
+  const description = truncateText(cfg.panelDescription || 'Select your age below to start.', 2400);
+
+  const container = createContainer({
+    accentColor: 'valorant',
+    components: [
+      textDisplay(`### ${title}\n${description}`, 2700),
+      separator(),
+      ageMenu(cfg),
+      textDisplay("-# Yuri's Chamber · BANORANT CAFE", 120),
+    ],
+  });
+
+  return buildV2Payload(container);
+}
+
+export function buildVerifyOptionsPayload(cfg) {
+  const fmt = (arr) =>
+    arr.map((o) => `• ${o.emoji || ''} **${o.label}** → role \`${o.roleName}\``).join('\n') ||
+    '_none_';
+
+  const container = createContainer({
+    accentColor: 'valorant',
+    components: [
+      textDisplay('### Verification Options', 120),
+      separator(),
+      textDisplay(`**Ages**\n${truncateText(fmt(cfg.ages), 800)}`, 900),
+      textDisplay(`**Genders**\n${truncateText(fmt(cfg.genders), 800)}`, 900),
+      textDisplay(`**Ranks / Activity**\n${truncateText(fmt(cfg.ranks), 1500)}`, 1600),
+      separator(),
+      textDisplay('-# Edits apply to new verify steps · re-post panel if needed', 150),
+    ],
+  });
+
+  return buildV2Payload(container, { ephemeral: true });
 }
 
 export default {
@@ -78,12 +122,12 @@ export default {
         .setName('set-panel')
         .setDescription('Customize panel title/description')
         .addStringOption((o) =>
-          o.setName('title').setDescription('Embed title').setRequired(false).setMaxLength(200),
+          o.setName('title').setDescription('Panel title').setRequired(false).setMaxLength(200),
         )
         .addStringOption((o) =>
           o
             .setName('description')
-            .setDescription('Embed description (use \\n for new lines)')
+            .setDescription('Panel description (use \\n for new lines)')
             .setRequired(false)
             .setMaxLength(1000),
         ),
@@ -101,23 +145,7 @@ export default {
 
     if (sub === 'list') {
       const cfg = await getVerifyConfig(client, guildId);
-      const fmt = (arr) =>
-        arr.map((o) => `• ${o.emoji || ''} **${o.label}** → role \`${o.roleName}\``).join('\n') ||
-        '_none_';
-      return interaction.reply({
-        embeds: [
-          new EmbedBuilder()
-            .setColor(0xff4655)
-            .setTitle('Verification options')
-            .addFields(
-              { name: 'Ages', value: fmt(cfg.ages).slice(0, 1024) },
-              { name: 'Genders', value: fmt(cfg.genders).slice(0, 1024) },
-              { name: 'Ranks / activity', value: fmt(cfg.ranks).slice(0, 1024) },
-            )
-            .setFooter({ text: 'Edits apply to new verify steps · re-post panel if needed' }),
-        ],
-        flags: MessageFlags.Ephemeral,
-      });
+      return interaction.reply(buildVerifyOptionsPayload(cfg));
     }
 
     if (sub === 'reset') {
@@ -210,17 +238,7 @@ export default {
     // post
     const channel = interaction.options.getChannel('channel');
     const cfg = await getVerifyConfig(client, guildId);
-    const embed = new EmbedBuilder()
-      .setColor(0xff4655)
-      .setTitle(cfg.panelTitle)
-      .setDescription(cfg.panelDescription)
-      .setFooter({ text: "Yuri's Chamber · BANORANT CAFE" })
-      .setTimestamp();
-
-    const panel = await channel.send({
-      embeds: [embed],
-      components: [ageMenu(cfg)],
-    });
+    const panel = await channel.send(buildVerifyPanelPayload(cfg));
     await patchGuildConfig(client, guildId, {
       verification: { enabled: true, channelId: channel.id, messageId: panel.id },
     });

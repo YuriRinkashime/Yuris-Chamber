@@ -80,11 +80,18 @@ import {
   MUSIC_BUTTON_IDS,
   buildControlPanelButtons,
   buildControlPanelPayload,
-  buildQueueEmbed,
+  buildQueuePayload,
   clearVoiceChannelStatus,
   updateVoiceChannelStatus,
   validateMusicComponents,
 } from '../src/music/controlPanel.js';
+import {
+  ComponentType,
+  countV2Components,
+  countV2TextChars,
+  extractV2InteractiveComponents,
+  extractV2Text,
+} from '../src/utils/componentsV2.js';
 import { parseSeekTime } from '../src/music/helpers.js';
 
 function createFakeLavalinkManager() {
@@ -807,10 +814,11 @@ test('Filter presets, lyricsService cleaning/timeout/size-limit, control panel l
     (err) => err.code === 'LYRICS_RESPONSE_TOO_LARGE',
   );
 
-  // 4. Control panel component validation, button customIds, queue embed, and VC status
+  // 4. Control panel component validation, button customIds, queue V2 card, and VC status
   const panelPayload = buildControlPanelPayload(mockPlayer, { autoplay: true, stay247: { enabled: true } });
+  assert.ok(panelPayload.flags & MessageFlags.IsComponentsV2);
   validateMusicComponents(panelPayload.components);
-  const allButtons = panelPayload.components.flatMap((row) => row.toJSON().components);
+  const allButtons = extractV2InteractiveComponents(panelPayload);
   assert.equal(allButtons.length, 9);
   for (const btn of allButtons) {
     assert.ok(btn.custom_id.length > 0 && btn.custom_id.length <= 100);
@@ -831,8 +839,9 @@ test('Filter presets, lyricsService cleaning/timeout/size-limit, control panel l
     ],
   );
 
-  const { embed: queueEmbed } = buildQueueEmbed(mockPlayer, 1);
-  assert.ok(queueEmbed.toJSON().title);
+  const queuePayload = buildQueuePayload(mockPlayer, 1);
+  assert.ok(queuePayload.flags & MessageFlags.IsComponentsV2);
+  assert.match(extractV2Text(queuePayload), /Music Queue/);
 
   // Panel tracker deletes previous panel when replacing
   const deletedIds = [];
@@ -1011,7 +1020,8 @@ test('all 17 slash commands and nine actual panel IDs return one private respons
   client.music = { configured: true, useable: true, getPlayer: () => player };
   const queue = makeInteraction(client, { isButton: () => true, customId: MUSIC_BUTTON_IDS.QUEUE + ':2' });
   await interactionCreate.execute(queue, client);
-  assert.equal(queue.responses[0][1].embeds[0].toJSON().footer.text, 'Page 2 of 2');
+  assert.equal(queue.responses[0][1].flags, MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral);
+  assert.match(extractV2Text(queue.responses[0][1]), /Page 2 of 2/);
   const button = makeInteraction(client, {
     isButton: () => true, customId: MUSIC_BUTTON_IDS.TOGGLE, member: { voice: { channelId: 'voice' } },
   });
@@ -1049,15 +1059,17 @@ test('help shows Music and all registered commands within Discord component and 
   assert.equal(commands.size, 63);
   client.application = { commands: { fetch: async () => [...commands.keys()].map(name => ({ name, id: '9'.repeat(20) })) } };
   const menu = await createInitialHelpMenu(client);
-  const options = menu.components[1].toJSON().components[0].options;
+  assert.ok(menu.flags & MessageFlags.IsComponentsV2);
+  const selectMenu = extractV2InteractiveComponents(menu).find(c => c.type === ComponentType.StringSelect);
+  const options = selectMenu.options;
   assert.ok(options.length <= 25 && options.some(o => o.label === '🎵 Music' && o.value === 'Music'));
   validateMusicComponents(menu.components);
   const read = payload => {
+    assert.ok(payload.flags & MessageFlags.IsComponentsV2);
     validateMusicComponents(payload.components);
-    const embed = payload.embeds[0];
-    const fields = embed.toJSON().fields;
-    assert.ok(embed.length <= 6000 && fields.length <= 25 && fields.every(f => f.value.length <= 1024));
-    return fields.map(f => f.value).join('\n');
+    assert.ok(countV2Components(payload.components) <= 40);
+    assert.ok(countV2TextChars(payload.components) <= 4000);
+    return extractV2Text(payload);
   };
   const category = makeInteraction(client, { values: ['Music'] });
   await helpCategorySelectMenu.execute(category, client);
@@ -1301,14 +1313,17 @@ test('oversized metadata and queue pages serialize safely, lyrics preserve long 
   const huge = 'x'.repeat(9000);
   player.queue.current = { info: { title: huge, author: huge, uri: 'https://' + huge, artworkUrl: 'https://[' }, requester: huge };
   const payload = buildControlPanelPayload(player);
-  const json = payload.embeds[0].toJSON();
-  assert.ok(json.description.length <= 4096 && json.fields.every(field => field.value.length <= 1024));
-  assert.equal(json.thumbnail, undefined);
+  const json = payload.components[0].toJSON();
+  assert.ok(payload.flags & MessageFlags.IsComponentsV2);
+  assert.ok(countV2TextChars(payload.components) <= 4000);
+  assert.ok(countV2Components(payload.components) <= 40);
+  assert.equal(json.components.some(c => c.type === ComponentType.Section), false);
   player.queue.tracks = Array(1200).fill(player.queue.current);
-  const { embed, page, totalPages } = buildQueueEmbed(player, 500, 500);
-  assert.equal(page, 100);
-  assert.equal(totalPages, 100);
-  assert.ok(embed.toJSON().description.length <= 4096);
+  const queuePayload = buildQueuePayload(player, 500, 500);
+  assert.equal(queuePayload.page, 100);
+  assert.equal(queuePayload.totalPages, 100);
+  assert.ok(countV2TextChars(queuePayload.components) <= 4000);
+  assert.ok(countV2Components(queuePayload.components) <= 40);
   assert.equal(paginateLyrics(huge, 8000).join(''), huge);
   await loadCommands(client);
   const lyrics = makeInteraction(client, { commandName: 'lyrics', options: { getString: () => 'demo', getInteger: () => 99 } });
