@@ -5,7 +5,7 @@ import {
   isMaintenanceModeRuntime,
   getMaintenanceMessage,
 } from '../../services/runtimeSettings.js';
-import { isBotOwner } from '../../config/bot.js';
+import { isOwner } from '../../config/bot.js';
 
 export default {
   data: new SlashCommandBuilder()
@@ -15,18 +15,19 @@ export default {
   category: 'core',
 
   async execute(interaction) {
-    if (!isBotOwner(interaction.user.id)) {
+    if (!isOwner(interaction.user.id)) {
       return interaction.reply({
         content: '❌ Owner only.',
         flags: MessageFlags.Ephemeral,
       });
     }
 
-    // Note: if maintenance is ON, this is also blocked for everyone including owner.
-    // Turn maintenance OFF from the web dashboard to use this command.
-
     const client = interaction.client;
     const mem = process.memoryUsage();
+    const musicSummary = client.music?.getSummary?.() ?? null;
+    const lavalinkValue = musicSummary?.configured
+      ? `${musicSummary.connectedCount}/${musicSummary.totalCount} online (${musicSummary.activePlayers} players)`
+      : 'Not configured';
     const embed = new EmbedBuilder()
       .setTitle("Yuri's Chamber · Status")
       .setColor(isMaintenanceModeRuntime() ? 0xed4245 : 0x57f287)
@@ -41,6 +42,7 @@ export default {
           value: `${(mem.rss / 1024 / 1024).toFixed(1)} MB`,
           inline: true,
         },
+        { name: 'Lavalink', value: lavalinkValue, inline: true },
         {
           name: 'Maintenance',
           value: isMaintenanceModeRuntime()

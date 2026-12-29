@@ -34,14 +34,14 @@ export default {
   category: 'roles',
 
   async execute(interaction) {
+    if (!interaction.deferred) await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const sub = interaction.options.getSubcommand();
     const guild = interaction.guild;
     const me = guild.members.me;
 
     if (!me?.permissions.has(PermissionFlagsBits.ManageRoles)) {
-      return interaction.reply({
+      return interaction.editReply({
         content: 'I need **Manage Roles**.',
-        flags: MessageFlags.Ephemeral,
       });
     }
 
@@ -60,30 +60,27 @@ export default {
         });
         created.push(name);
       }
-      return interaction.reply({
+      return interaction.editReply({
         content:
           `Created: ${created.join(', ') || 'none'}\n` +
           `Already existed: ${skipped.join(', ') || 'none'}\n` +
           `Drag role order in Server Settings → Roles (higher = higher priority).`,
-        flags: MessageFlags.Ephemeral,
       });
     }
 
     if (sub === 'create') {
       const name = interaction.options.getString('name', true);
       if (guild.roles.cache.find((r) => r.name === name)) {
-        return interaction.reply({
+        return interaction.editReply({
           content: `Role **${name}** already exists.`,
-          flags: MessageFlags.Ephemeral,
         });
       }
       const role = await guild.roles.create({
         name,
         reason: `setroles by ${interaction.user.tag}`,
       });
-      return interaction.reply({
+      return interaction.editReply({
         content: `Created ${role}. Move it in Server Settings → Roles for priority.`,
-        flags: MessageFlags.Ephemeral,
       });
     }
 
@@ -92,9 +89,8 @@ export default {
         const r = guild.roles.cache.find((x) => x.name === n);
         return r ? `${r} (${r.position})` : `~~${n}~~ missing`;
       });
-      return interaction.reply({
+      return interaction.editReply({
         content: `**Rank roles**\n${ranks.join('\n')}`,
-        flags: MessageFlags.Ephemeral,
       });
     }
   },

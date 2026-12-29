@@ -2,7 +2,7 @@ import { createEmbed } from '../../utils/embeds.js';
 import { createButton, getPaginationRow } from '../../utils/components.js';
 import fs from 'fs/promises';
 import path from 'path';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 import { Collection, ActionRowBuilder, MessageFlags } from 'discord.js';
 import { logger } from '../../utils/logger.js';
 import { handleInteractionError } from '../../utils/errorHandler.js';
@@ -26,13 +26,10 @@ const CATEGORY_ICONS = {
     Fun: "🎮",
     Leveling: "📊",
     Utility: "🔧",
-    Ticket: "🎫",
     Welcome: "👋",
     Giveaway: "🎉",
-    Counter: "🔢",
     Tools: "🛠️",
     Search: "🔍",
-    "Reaction Roles": "🎭",
     Community: "👥",
     Birthday: "🎂",
     "Join To Create": "🔌",
@@ -134,7 +131,7 @@ async function createCategoryCommandsMenu(category, client) {
 
         for (const file of commandFiles) {
             const filePath = path.join(categoryPath, file);
-            const commandModule = await import(`file://${filePath}`);
+            const commandModule = await import(pathToFileURL(filePath).href);
             const command = commandModule.default;
             const commandData = normalizeCommandData(command);
 
@@ -263,15 +260,12 @@ export async function createAllCommandsMenu(page = 1, client) {
 
             for (const file of commandFiles) {
                 const filePath = path.join(categoryPath, file);
-                const commandModule = await import(`file://${filePath}`);
+                const commandModule = await import(pathToFileURL(filePath).href);
                 const command = commandModule.default;
                 const commandData = normalizeCommandData(command);
 
                 if (commandData) {
-                    if (
-                        commandData.name === "help" ||
-                        commandData.name === "commandlist"
-                    )
+                    if (commandData.name === "commandlist")
                         continue;
 
                     const categoryName = formatCategoryName(category);
@@ -302,6 +296,7 @@ export async function createAllCommandsMenu(page = 1, client) {
     }
 
     const totalPages = Math.ceil(allCommands.length / commandsPerPage);
+    page = Math.max(1, Math.min(totalPages, Math.floor(Number(page) || 1)));
     const startIndex = (page - 1) * commandsPerPage;
     const endIndex = startIndex + commandsPerPage;
     const pageCommands = allCommands.slice(startIndex, endIndex);

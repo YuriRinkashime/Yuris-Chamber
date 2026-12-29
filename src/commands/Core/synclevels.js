@@ -2,14 +2,7 @@ import { SlashCommandBuilder, MessageFlags, EmbedBuilder } from 'discord.js';
 import { reconcileLevelRoles } from '../../services/leveling/levelRoleSyncService.js';
 import { getUserLevelData } from '../../services/leveling/leveling.js';
 import { getUserLevelPrefix } from '../../utils/database/keys.js';
-
-function isOwner(id) {
-  return String(process.env.OWNER_IDS || process.env.OWNER_ID || '')
-    .split(/[,\s]+/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .includes(id);
-}
+import { isOwner } from '../../config/bot.js';
 
 export default {
   data: new SlashCommandBuilder()

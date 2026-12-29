@@ -3,7 +3,7 @@ import {
   ModalBuilder,
   TextInputBuilder,
   TextInputStyle,
-  ActionRowBuilder,
+  LabelBuilder,
 } from 'discord.js';
 import { getPoll, canManagePoll } from '../../../services/pollService.js';
 
@@ -41,35 +41,28 @@ export default {
       .setCustomId(`poll_edit_modal:${poll.id}`)
       .setTitle('Edit poll');
 
-    const question = new TextInputBuilder()
+    const question = new LabelBuilder().setLabel('Question').setTextInputComponent(new TextInputBuilder()
       .setCustomId('question')
-      .setLabel('Question')
       .setStyle(TextInputStyle.Short)
       .setRequired(true)
       .setMaxLength(200)
-      .setValue(String(poll.question || '').slice(0, 200));
+      .setValue(String(poll.question || '').slice(0, 200)));
 
-    const options = new TextInputBuilder()
+    const options = new LabelBuilder().setLabel('Options (one per line)').setTextInputComponent(new TextInputBuilder()
       .setCustomId('options')
-      .setLabel('Options (one per line)')
       .setStyle(TextInputStyle.Paragraph)
       .setRequired(true)
       .setMaxLength(500)
-      .setValue((poll.options || []).map((o) => o.label).join('\n').slice(0, 500));
+      .setValue((poll.options || []).map((o) => o.label).join('\n').slice(0, 500)));
 
-    const duration = new TextInputBuilder()
+    const duration = new LabelBuilder().setLabel('Time left (5 / 90s / 1:30 / 2m30s)').setTextInputComponent(new TextInputBuilder()
       .setCustomId('duration')
-      .setLabel('Time left (5 / 90s / 1:30 / 2m30s)')
       .setStyle(TextInputStyle.Short)
       .setRequired(true)
       .setMaxLength(20)
-      .setValue(mins > 0 ? `${mins}:${String(secs).padStart(2, '0')}` : `${secs}s`);
+      .setValue(mins > 0 ? `${mins}:${String(secs).padStart(2, '0')}` : `${secs}s`));
 
-    modal.addComponents(
-      new ActionRowBuilder().addComponents(question),
-      new ActionRowBuilder().addComponents(options),
-      new ActionRowBuilder().addComponents(duration),
-    );
+    modal.addLabelComponents(question, options, duration);
 
     await interaction.showModal(modal);
   },

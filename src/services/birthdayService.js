@@ -1,3 +1,4 @@
+import { botConfig } from '../config/bot.js';
 import { getGuildConfig } from './config/guildConfig.js';
 import {
   getGuildBirthdays,
@@ -11,8 +12,16 @@ import { YurisChamberError, ErrorTypes } from '../utils/errorHandler.js';
 
 const AGE_ROLES = ['13-17', '18-23', '24+'];
 
-export function validateBirthday(month, day, year = null) {
-  if (typeof month !== 'number' || typeof day !== 'number') {
+export function birthdayDate(config = {}, now = new Date()) {
+  const timeZone = config.birthdayTimezone ?? config.timezone ?? botConfig.birthday.timezone;
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone, year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', hourCycle: 'h23',
+  }).formatToParts(now);
+  return Object.fromEntries(parts.filter(p => p.type !== 'literal').map(p => [p.type, Number(p.value)]));
+}
+
+export function validateBirthday(month, day, year = null, today = birthdayDate()) {
+  if (!Number.isInteger(month) || !Number.isInteger(day)) {
     return { isValid: false, error: 'Month and day must be numbers' };
   }
   if (month < 1 || month > 12) {
@@ -22,14 +31,14 @@ export function validateBirthday(month, day, year = null) {
     return { isValid: false, error: 'Day must be between 1 and 31' };
   }
 
-  const checkYear = year || new Date().getFullYear();
+  const checkYear = year ?? 2000;
   const date = new Date(checkYear, month - 1, day);
   if (isNaN(date.getTime()) || date.getMonth() !== month - 1 || date.getDate() !== day) {
     return { isValid: false, error: 'Invalid date (check month/day)' };
   }
 
   if (year != null) {
-    if (typeof year !== 'number' || year < 1950 || year > new Date().getFullYear() - 13) {
+    if (!Number.isInteger(year) || year < 1950 || ageFromYMD(year, month, day, today) < 13) {
       return { isValid: false, error: 'Year looks invalid (must be 13+)' };
     }
   }
@@ -37,13 +46,9 @@ export function validateBirthday(month, day, year = null) {
   return { isValid: true };
 }
 
-export function ageFromYMD(year, month, day) {
-  const now = new Date();
-  let age = now.getFullYear() - year;
-  const m = now.getMonth() + 1;
-  const d = now.getDate();
-  if (m < month || (m === month && d < day)) age--;
-  return age;
+export function ageFromYMD(year, month, day, today = birthdayDate()) {
+  const before = today.month < month || (today.month === month && today.day < day);
+  return today.year - year - Number(before);
 }
 
 export function ageRoleName(age) {
@@ -53,33 +58,34 @@ export function ageRoleName(age) {
   return null;
 }
 
-export async function applyAgeRole(member, year, month, day) {
+export async function applyAgeRole(member, year, month, day, today = birthdayDate()) {
   if (!year) return null;
-  const age = ageFromYMD(year, month, day);
+  const age = ageFromYMD(year, month, day, today);
   const roleName = ageRoleName(age);
   if (!roleName) return null;
 
   const guild = member.guild;
   const me = guild.members.me;
-  if (!me?.permissions.has('ManageRoles')) return roleName;
+  if (!me?.permissions.has('ManageRoles')) return null;
 
   const role = guild.roles.cache.find((r) => r.name === roleName);
-  if (!role || role.position >= me.roles.highest.position) return roleName;
+  if (!role || role.position >= me.roles.highest.position) return null;
 
-  const toRemove = member.roles.cache.filter((r) => AGE_ROLES.includes(r.name));
-  if (toRemove.size) await member.roles.remove(toRemove).catch(() => {});
-  await member.roles.add(role).catch(() => {});
+  const toRemove = member.roles.cache.filter((r) => AGE_ROLES.includes(r.name) && r.id !== role.id);
+  if (toRemove.size) await member.roles.remove(toRemove);
+  if (!member.roles.cache.has(role.id)) await member.roles.add(role);
   return roleName;
 }
 
 export async function setBirthday(client, guildId, userId, month, day, year = null) {
-  const validation = validateBirthday(month, day, year);
+  const today = birthdayDate(await getGuildConfig(client, guildId));
+  const validation = validateBirthday(month, day, year, today);
   if (!validation.isValid) {
     throw new YurisChamberError(
       validation.error,
       ErrorTypes.VALIDATION,
       validation.error,
-      { month, day, year, userId, guildId },
+      { userId, guildId },
     );
   }
 
@@ -95,12 +101,13 @@ export async function setBirthday(client, guildId, userId, month, day, year = nu
 
   return {
     data: {
+      today,
       month,
       day,
       year,
       monthName: getMonthName(month),
-      age: year ? ageFromYMD(year, month, day) : null,
-      roleName: year ? ageRoleName(ageFromYMD(year, month, day)) : null,
+      age: year ? ageFromYMD(year, month, day, today) : null,
+      roleName: year ? ageRoleName(ageFromYMD(year, month, day, today)) : null,
     },
   };
 }
@@ -134,56 +141,69 @@ export async function deleteBirthday(client, guildId, userId) {
   return { status: 'removed' };
 }
 
-export async function checkBirthdays(client) {
-  const today = new Date();
-  const currentMonth = today.getUTCMonth() + 1;
-  const currentDay = today.getUTCDate();
-
+export async function checkBirthdays(client, now = new Date()) {
   for (const [guildId, guild] of client.guilds.cache) {
     try {
       const config = await getGuildConfig(client, guildId);
-      const { birthdayChannelId, birthdayRoleId } = config || {};
+      const { birthdayChannelId, birthdayRoleId } = config;
+      const today = birthdayDate(config, now);
+      const date = [today.year, today.month, today.day].join('-');
+      const key = getBirthdayTrackingKey(guildId);
+      const tracking = await client.db.get(key, { roles: {} });
+      tracking.roles ??= {};
 
-      const birthdays = (await getGuildBirthdays(client, guildId)) || {};
-      const birthdayMembers = [];
-
-      for (const [userId, userData] of Object.entries(birthdays)) {
-        if (userData.month !== currentMonth || userData.day !== currentDay) continue;
-
-        const member = await guild.members.fetch(userId).catch(() => null);
+      // Only remove roles granted by this job. Retain transient failures for retry.
+      for (const [id, grant] of Object.entries(tracking.roles)) {
+        if (grant.date === date) continue;
+        try {
+          const member = await guild.members.fetch(id);
+          await member.roles.remove(grant.roleId, 'Birthday has ended');
+        } catch (error) {
+          if (![10007, 10011].includes(error.code)) {
+            logger.warn('Birthday role removal pending', { code: error.code });
+            continue;
+          }
+        }
+        delete tracking.roles[id];
+        await client.db.set(key, tracking);
+      }
+      if (today.hour < 6 || tracking.completed === date) continue;
+      const birthdays = await getGuildBirthdays(client, guildId);
+      const mentions = [];
+      for (const [id, data] of Object.entries(birthdays)) {
+        if (data.month !== today.month || data.day !== today.day) continue;
+        const member = await guild.members.fetch(id).catch(error => {
+          if (error.code !== 10007) throw error;
+          return null;
+        });
         if (!member) continue;
-
-        birthdayMembers.push(member);
-
-        // Age role upgrade (needs year saved)
-        if (userData.year) {
-          await applyAgeRole(member, userData.year, userData.month, userData.day);
+        mentions.push(member.toString());
+        if (data.year) {
+          await applyAgeRole(member, data.year, data.month, data.day, today)
+            .catch(error => logger.warn('Age role update failed', { code: error.code }));
         }
-
-        // Optional one-day "birthday" role
-        if (birthdayRoleId) {
-          await member.roles.add(birthdayRoleId, 'Happy Birthday').catch(() => {});
-        }
-      }
-
-      if (birthdayMembers.length > 0 && birthdayChannelId) {
-        const channel = await guild.channels.fetch(birthdayChannelId).catch(() => null);
-        if (channel) {
-          const mentionList = birthdayMembers.map((m) => m.toString()).join(', ');
-          await channel.send({
-            embeds: [
-              {
-                title: '🎉 Happy Birthday!',
-                description: `Happy birthday to ${mentionList}! 🎂`,
-                color: 0xff69b4,
-                timestamp: new Date(),
-              },
-            ],
-          });
+        if (birthdayRoleId && !member.roles.cache.has(birthdayRoleId) &&
+            (!tracking.roles[id] || tracking.roles[id].date === date)) {
+          tracking.roles[id] = { date, roleId: birthdayRoleId };
+          await client.db.set(key, tracking);
+          await member.roles.add(birthdayRoleId, 'Happy Birthday');
         }
       }
+      if (mentions.length && birthdayChannelId) {
+        const channel = await guild.channels.fetch(birthdayChannelId);
+        await channel.send({
+          embeds: [{
+            title: '🎉 Happy Birthday!',
+            description: 'Happy birthday to ' + mentions.join(', ') + '! 🎂',
+            color: 0xff69b4,
+            timestamp: now.toISOString(),
+          }],
+        });
+      }
+      tracking.completed = date;
+      await client.db.set(key, tracking);
     } catch (error) {
-      logger.error(`Birthday check failed for guild ${guildId}:`, error);
+      logger.error('Birthday check failed', { guildId, code: error.code });
     }
   }
 }

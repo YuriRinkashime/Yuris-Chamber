@@ -1,3 +1,5 @@
+import { Mutex } from '../utils/mutex.js';
+import { getBotOwners, isOwner } from '../config/bot.js';
 import {
   EmbedBuilder,
   ActionRowBuilder,
@@ -31,40 +33,32 @@ export function getPollStats(poll) {
 }
 
 export async function savePoll(client, poll) {
-  await client.db.set(pollKey(poll.id), poll);
-  if (!poll.ended) {
-    const active = (await client.db.get(ACTIVE_KEY, [])) || [];
-    if (!active.includes(poll.id)) {
-      active.push(poll.id);
-      await client.db.set(ACTIVE_KEY, active);
-    }
+  const key = pollKey(poll.id);
+  const created = await client.db.updateAtomic(key, current => current ? undefined : poll);
+  if (!created) throw new Error('Duplicate poll ID');
+  try {
+    await client.db.updateAtomic(ACTIVE_KEY, ids => [...new Set([...(ids ?? []), poll.id])]);
+  } catch (error) {
+    await client.db.delete(key);
+    throw error;
   }
 }
 
 export async function getPoll(client, pollId) {
-  return (await client.db.get(pollKey(pollId), null)) || null;
+  return client.db.get(pollKey(pollId));
 }
 
-export async function removeActive(client, pollId) {
-  const active = (await client.db.get(ACTIVE_KEY, [])) || [];
-  await client.db.set(
-    ACTIVE_KEY,
-    active.filter((id) => id !== pollId),
-  );
+export function removeActive(client, pollId) {
+  return client.db.updateAtomic(ACTIVE_KEY, ids => (ids ?? []).filter(id => id !== pollId));
 }
 
-async function pushEnded(client, pollId) {
-  let ended = (await client.db.get(ENDED_KEY, [])) || [];
-  ended = [pollId, ...ended.filter((id) => id !== pollId)].slice(0, 80);
-  await client.db.set(ENDED_KEY, ended);
+function pushEnded(client, pollId) {
+  return client.db.updateAtomic(ENDED_KEY, ids =>
+    [pollId, ...(ids ?? []).filter(id => id !== pollId)].slice(0, 80));
 }
 
-async function removeEnded(client, pollId) {
-  const ended = (await client.db.get(ENDED_KEY, [])) || [];
-  await client.db.set(
-    ENDED_KEY,
-    ended.filter((id) => id !== pollId),
-  );
+function removeEnded(client, pollId) {
+  return client.db.updateAtomic(ENDED_KEY, ids => (ids ?? []).filter(id => id !== pollId));
 }
 
 export async function listActivePolls(client, { verifyDiscord = false } = {}) {
@@ -80,8 +74,9 @@ export async function listActivePolls(client, { verifyDiscord = false } = {}) {
       continue;
     }
     if (p.ended) {
-      await removeActive(client, id);
+      if (p.deliveryPending) continue;
       await pushEnded(client, id);
+      await removeActive(client, id);
       continue;
     }
     loaded.push(p);
@@ -135,14 +130,6 @@ export async function listEndedPolls(client, { verifyDiscord = false } = {}) {
   return out.sort(
     (a, b) => (b.endedAt || b.endsAt || 0) - (a.endedAt || a.endsAt || 0),
   );
-}
-
-function ownerIds() {
-  const raw = process.env.OWNER_IDS || process.env.OWNER_ID || '';
-  return String(raw)
-    .split(/[,\s]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
 }
 
 export function buildOwnerPollCard(poll, { note = null } = {}) {
@@ -201,11 +188,19 @@ export function buildOwnerControlButtons(poll) {
   ];
 }
 
-export async function upsertOwnerPollCard(client, poll, { note = null } = {}) {
-  const ids = ownerIds();
+export function upsertOwnerPollCard(client, poll, options = {}) {
+  return Mutex.runExclusive('poll-card:' + poll.id, async () => {
+    const latest = await getPoll(client, poll.id);
+    if (latest) await updateCard(client, latest, options);
+  });
+}
+
+async function updateCard(client, poll, { note = null }) {
+  const ids = getBotOwners();
   if (!ids.length || !client?.users) return;
 
   poll.ownerNotify = poll.ownerNotify || {};
+  const original = JSON.stringify(poll.ownerNotify);
   const embed = buildOwnerPollCard(poll, { note });
   const components = buildOwnerControlButtons(poll);
 
@@ -221,7 +216,7 @@ export async function upsertOwnerPollCard(client, poll, { note = null } = {}) {
           ? await dm.messages.fetch(existingId).catch(() => null)
           : null;
         if (msg) {
-          await msg.edit(buildPollMessagePayload(poll, { final: poll.ended === true, disabled: poll.ended === true }));
+          await msg.edit({ embeds: [embed], components });
           continue;
         }
         delete poll.ownerNotify[ownerId];
@@ -236,7 +231,9 @@ export async function upsertOwnerPollCard(client, poll, { note = null } = {}) {
     }
   }
 
-  await client.db.set(pollKey(poll.id), poll);
+  if (JSON.stringify(poll.ownerNotify) === original) return;
+  await client.db.updateAtomic(pollKey(poll.id), current =>
+    current ? { ...current, ownerNotify: poll.ownerNotify } : undefined);
 }
 
 
@@ -363,8 +360,8 @@ export function buildPollButtons(poll, disabled = false) {
     const n = o.votes?.length || 0;
     const show = reveal || poll.showCounts === true;
     const label = show
-      ? `${String(o.label).slice(0, 55)} (${n})`.slice(0, 80)
-      : String(o.label).slice(0, 80);
+      ? `${String(o.label).slice(0, 36)} (${n})`.slice(0, 45)
+      : String(o.label).slice(0, 45);
 
     let style = ButtonStyle.Secondary;
     if (reveal && max > 0 && n === max) style = ButtonStyle.Success;
@@ -372,60 +369,42 @@ export function buildPollButtons(poll, disabled = false) {
 
     row.addComponents(
       new ButtonBuilder()
-        .setCustomId(`poll_vote:${poll.id}:${i}`)
+        .setCustomId(`poll_vote:${poll.id}:${o.id ?? i}`)
         .setLabel(label || `Option ${i + 1}`)
         .setStyle(style)
         .setDisabled(disabled),
     );
   });
   if (row.components.length) rows.push(row);
-  // Edit / End only on dashboard + owner DM — not on public poll message
+  // Owners receive separate edit and end controls in DMs.
   return rows;
 }
 
+function permanentlyMissing(error) {
+  return error?.code === 10003 || error?.code === 10008;
+}
+
+// False means confirmed deletion. Other errors leave the record retryable.
 export async function syncPollMessage(client, poll) {
   if (!poll?.channelId || !poll?.messageId) return true;
   try {
-    const channel = await client.channels.fetch(poll.channelId).catch(() => null);
-    if (!channel?.isTextBased?.()) return false;
-
-    const msg = await channel.messages.fetch(poll.messageId).catch((err) => {
-      if (err?.code === 10008 || err?.status === 404) return null; // Unknown Message
-      throw err;
-    });
-
-    if (!msg) return false;
-
-    await msg
-      .edit(buildPollMessagePayload(poll, { final: !!poll.ended, disabled: !!poll.ended }))
-      .catch(() => {});
+    const channel = await client.channels.fetch(poll.channelId);
+    if (!channel?.isTextBased?.()) throw new Error('Poll channel unavailable');
+    const msg = await channel.messages.fetch(poll.messageId);
+    await msg.edit(buildPollMessagePayload(poll, { final: poll.ended }));
     return true;
-  } catch (e) {
-    logger.debug('syncPollMessage:', e?.message || e);
-    return true;
+  } catch (error) {
+    if (permanentlyMissing(error)) return false;
+    throw error;
   }
 }
 
-/**
- * Fully delete a poll: Discord message, owner cards, Firebase keys
- */
 export async function deletePoll(client, pollId) {
   const poll = await getPoll(client, pollId);
   if (!poll) {
     await removeActive(client, pollId);
     await removeEnded(client, pollId);
     return { ok: true, missing: true };
-  }
-
-  // Delete public message
-  if (poll.channelId && poll.messageId) {
-    try {
-      const channel = await client.channels.fetch(poll.channelId).catch(() => null);
-      const msg = channel
-        ? await channel.messages.fetch(poll.messageId).catch(() => null)
-        : null;
-      if (msg) await msg.delete().catch(() => {});
-    } catch (_) {}
   }
 
   // Delete owner DM cards
@@ -441,60 +420,21 @@ export async function deletePoll(client, pollId) {
     }
   }
 
-  await client.db.delete(pollKey(pollId)).catch(() =>
-    client.db.set(pollKey(pollId), null),
-  );
+  await client.db.delete(pollKey(pollId));
   await removeActive(client, pollId);
   await removeEnded(client, pollId);
 
   return { ok: true };
 }
 
-async function withTimeout(promise, ms, fallback) {
-  let timer;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise((resolve) => {
-        timer = setTimeout(() => resolve(fallback), ms);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
-/** true = message still exists, false = deleted / missing channel */
 export async function discordPollMessageExists(client, poll) {
   if (!poll?.messageId || !poll?.channelId || !client?.channels) return true;
   try {
-    const channel = await withTimeout(
-      client.channels.fetch(poll.channelId).catch((e) => {
-        if (e?.code === 10003) return null; // unknown channel
-        throw e;
-      }),
-      2000,
-      'timeout',
-    );
-    if (channel === 'timeout') return true; // don't purge on lag
-    if (!channel?.isTextBased?.()) return false;
-
-    const msg = await withTimeout(
-      channel.messages.fetch(poll.messageId).then(
-        (m) => m,
-        (e) => {
-          if (e?.code === 10008) return null;
-          throw e;
-        },
-      ),
-      2000,
-      'timeout',
-    );
-    if (msg === 'timeout') return true;
-    return !!msg;
-  } catch (e) {
-    if (e?.code === 10008 || e?.code === 10003) return false;
+    const channel = await client.channels.fetch(poll.channelId);
+    await channel?.messages?.fetch(poll.messageId);
     return true;
+  } catch (error) {
+    return !permanentlyMissing(error);
   }
 }
 
@@ -512,11 +452,7 @@ export async function purgePollIfMessageMissing(client, poll) {
 /** Check if member can manage this poll */
 export function canManagePoll(interaction, poll) {
   if (!interaction?.user?.id) return false;
-  const owners = String(process.env.OWNER_IDS || process.env.OWNER_ID || '')
-    .split(/[,\s]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (owners.includes(interaction.user.id)) return true;
+  if (isOwner(interaction.user.id)) return true;
   if (poll?.createdBy && poll.createdBy === interaction.user.id) return true;
   try {
     if (interaction.memberPermissions?.has?.('ManageMessages')) return true;
@@ -524,8 +460,25 @@ export function canManagePoll(interaction, poll) {
   return false;
 }
 
-/** Apply edits from dashboard or Discord modal */
-export async function applyPollEdit(client, poll, {
+/** Apply edits from the Discord modal */
+export function applyPollEdit(client, poll, changes) {
+  return Mutex.runExclusive(pollKey(poll.id), async () => {
+    let result;
+    const updated = await client.db.updateAtomic(pollKey(poll.id), current => {
+      result = editOptions(current, changes);
+      if (result.ok) return current;
+    });
+    if (!updated) return result;
+    if (!await syncPollMessage(client, updated)) {
+      await deletePoll(client, updated.id);
+      return { ok: false, error: 'Poll message deleted.' };
+    }
+    await upsertOwnerPollCard(client, updated, { note: 'Poll edited' }).catch(() => {});
+    return result;
+  });
+}
+
+function editOptions(poll, {
   question,
   optionsText,
   minutes,
@@ -547,14 +500,22 @@ export async function applyPollEdit(client, poll, {
     if (labels.length < 2) {
       return { ok: false, error: 'Need at least 2 options' };
     }
-    const oldByLabel = Object.fromEntries(
-      (poll.options || []).map((o) => [o.label, o.votes || []]),
-    );
+    // Match unchanged lines once, then rename remaining options in order.
+    // Never recycle removed IDs or discard a voted option implicitly.
+    const remaining = poll.options.map((o, i) => ({ ...o, id: o.id ?? i }));
+    let nextId = poll.nextOptionId ?? Math.max(-1, ...remaining.map(o => Number(o.id))) + 1;
+    const matches = labels.map(label => {
+      const index = remaining.findIndex(o => o.label === label);
+      return index < 0 ? null : remaining.splice(index, 1)[0];
+    });
     poll.options = labels.map((label, i) => ({
-      id: i,
+      ...(matches[i] ?? remaining.shift() ?? { id: nextId++, votes: [] }),
       label: label.slice(0, 80),
-      votes: oldByLabel[label] ? [...oldByLabel[label]] : [],
     }));
+    if (remaining.some(o => o.votes?.length)) {
+      return { ok: false, error: 'Cannot remove options that have votes.' };
+    }
+    poll.nextOptionId = nextId;
   }
 
   let addMs = null;
@@ -591,16 +552,47 @@ export async function applyPollEdit(client, poll, {
     poll.endsAt = Date.now() + addMs;
   }
 
-  await savePoll(client, poll);
-  await syncPollMessage(client, poll);
-  await upsertOwnerPollCard(client, poll, { note: 'Poll edited' }).catch(() => {});
   return { ok: true, poll };
 }
 
-export async function endPoll(client, poll) {
-  if (!poll || poll.ended) return poll;
+export function votePoll(client, pollId, optionId, interaction) {
+  return Mutex.runExclusive(pollKey(pollId), async () => {
+    let error;
+    const poll = await client.db.updateAtomic(pollKey(pollId), current => {
+      if (!current || (current.guildId && current.guildId !== interaction.guildId) ||
+          (interaction.message && current.messageId !== interaction.message.id)) {
+        error = 'This poll no longer exists.';
+        return;
+      }
+      if (current.ended || Date.now() >= (current.endsAt ?? Infinity)) {
+        error = 'This poll has ended.';
+        return;
+      }
+      const option = current.options.find((o, i) => String(o.id ?? i) === String(optionId));
+      if (!option) {
+        error = 'That option is gone.';
+        return;
+      }
+      for (const o of current.options) {
+        o.votes = (o.votes ?? []).filter(id => id !== interaction.user.id);
+      }
+      option.votes.push(interaction.user.id);
+      return current;
+    });
+    if (!poll) return error;
+    upsertOwnerPollCard(client, poll).catch(() => {});
+    try {
+      await interaction.editReply(buildPollMessagePayload(poll));
+    } catch (failure) {
+      logger.warn('Poll display update failed', { code: failure.code });
+      return 'Vote saved. The display could not be refreshed.';
+    }
+  });
+}
 
+function closePoll(poll) {
   poll.ended = true;
+  poll.deliveryPending = true;
   poll.endedAt = Date.now();
   // Always reveal counts when closed
   const { winners, max } = getPollStats(poll);
@@ -611,48 +603,50 @@ export async function endPoll(client, poll) {
   } else if (winners.length === 1) {
     poll.resolvedWinner = winners[0];
   }
-  await client.db.set(pollKey(poll.id), poll);
-  await removeActive(client, poll.id);
-  await pushEnded(client, poll.id);
-
-  const stillThere = await syncPollMessage(client, poll);
-  if (!stillThere) {
-    await deletePoll(client, poll.id);
-    return null;
-  }
-
-  await upsertOwnerPollCard(client, poll, { note: 'Poll closed' }).catch(() => {});
   return poll;
 }
 
-export async function checkPolls(client) {
-  if (!client?.db) return;
-  try {
-    // Skip Discord verify on cron — only end expired polls (cheap)
-    const active = (await client.db.get(ACTIVE_KEY, [])) || [];
-    if (!active.length) return;
-    const now = Date.now();
-    for (const id of [...active]) {
-      const poll = await getPoll(client, id);
-      if (!poll) {
-        await removeActive(client, id);
-        continue;
+export function endPoll(client, poll, { scheduled = false } = {}) {
+  const key = pollKey(poll.id);
+  return Mutex.runExclusive(key, async () => {
+    const closed = await client.db.updateAtomic(key, current => {
+      if (!current || current.ended) return;
+      if (scheduled && (!current.endsAt || current.endsAt > Date.now())) return;
+      return closePoll(current);
+    }) ?? await getPoll(client, poll.id);
+    if (!closed?.ended) return closed;
+    if (closed.deliveryPending) {
+      try {
+        if (!await syncPollMessage(client, closed)) {
+          await deletePoll(client, closed.id);
+          return null;
+        }
+      } catch (error) {
+        logger.warn('Poll close delivery pending', { code: error.code });
+        return closed;
       }
-      if (poll.ended) {
-        await removeActive(client, id);
-        await pushEnded(client, id);
-        continue;
-      }
-      if (poll.endsAt && now >= poll.endsAt) {
-        await endPoll(client, poll);
-        continue;
-      }
-      // Refresh embed at most when within last 2 min of ending (saves Discord + DB)
-      if (poll.endsAt && poll.endsAt - now < 120_000) {
-        await syncPollMessage(client, poll).catch(() => {});
-      }
+      await upsertOwnerPollCard(client, closed, { note: 'Poll closed' }).catch(() => {});
+      await client.db.updateAtomic(key, current =>
+        current?.ended ? { ...current, deliveryPending: false } : undefined);
+      closed.deliveryPending = false;
     }
-  } catch (e) {
-    logger.error('checkPolls:', e?.message || e);
+    await pushEnded(client, closed.id);
+    await removeActive(client, closed.id);
+    return closed;
+  });
+}
+
+export async function checkPolls(client) {
+  const ids = await client.db.get(ACTIVE_KEY, []);
+  for (const id of ids) {
+    try {
+      const poll = await getPoll(client, id);
+      if (!poll) await removeActive(client, id);
+      else if (poll.ended || (poll.endsAt && Date.now() >= poll.endsAt)) {
+        await endPoll(client, poll, { scheduled: true });
+      }
+    } catch (error) {
+      logger.warn('Poll check failed', { code: error.code });
+    }
   }
 }

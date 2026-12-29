@@ -1,11 +1,9 @@
 // messageAdapter.js
 
 import { mapArgumentsToOptions } from './prefixParser.js';
-import { createEmbed } from './embeds.js';
 import { handleInteractionError } from './errorHandler.js';
-import { logger } from './logger.js';
 import { InteractionHelper } from './interactionHelper.js';
-import { SLASH_ONLY_COMMANDS } from '../config/commands/prefixRestrictions.js';
+import { isPrefixRestrictedCommand } from '../config/commands/prefixRestrictions.js';
 import { getCommandPrefix } from '../config/bot.js';
 import { ResponseCoordinator, buildPrefixUsage } from './responseCoordinator.js';
 import { enforceDefaultCommandPermissions } from './permissionGuard.js';
@@ -52,9 +50,29 @@ export function resolvePrefixAccessKey(commandData, args) {
   return commandName;
 }
 
-export function createMockInteraction(message, commandData, args) {
+export async function createMockInteraction(message, commandData, args) {
   const options = mapArgumentsToOptions(args, commandData);
   const commandStartTime = Date.now();
+
+  const resolved = new Map();
+  const validation = options.validateRequired();
+  for (const opt of validation.optionDefs ?? []) {
+    const raw = options.get(opt.name);
+    const kind = { 6: 'members', 7: 'channels', 8: 'roles' }[opt.type];
+    if (!kind || raw == null) continue;
+    const mention = { 6: /^<@!?(\d+)>$/, 7: /^<#(\d+)>$/, 8: /^<@&(\d+)>$/ }[opt.type];
+    const id = mention.exec(raw)?.[1] ?? raw;
+    const manager = message.guild?.[kind];
+    if (/^\d{17,20}$/.test(id) && manager) {
+      const item = manager.cache?.get(id) ?? await manager.fetch(id).catch(() => null);
+      if (item?.id === id && (!opt.channel_types || opt.channel_types.includes(item.type))) {
+        resolved.set(opt.name, item);
+        continue;
+      }
+    }
+    validation.valid = false;
+    validation.missing.push(opt);
+  }
 
   const mockInteraction = {
     user: message.author,
@@ -65,6 +83,7 @@ export function createMockInteraction(message, commandData, args) {
 
     channel: message.channel,
     guild: message.guild,
+    inGuild: () => Boolean(message.guild),
     guildId: message.guild?.id,
 
     commandName: commandData?.name || null,
@@ -74,56 +93,16 @@ export function createMockInteraction(message, commandData, args) {
     options: {
       get: (name) => options.get(name),
       getString: (name) => options.getString(name),
-      getUser: (name) => {
-        const userId = options.getUser(name);
-        if (!userId || !message.guild) return null;
-
-        const mentionMatch = userId.match(/<@!?(\d+)>/);
-        const id = mentionMatch ? mentionMatch[1] : userId;
-
-        const cachedMember = message.guild.members.cache.get(id);
-        if (cachedMember) {
-          return cachedMember.user;
-        }
-
-        return {
-          id,
-          username: 'Unknown',
-          bot: false,
-          tag: 'Unknown#0000' };
-      },
-      getMember: (name) => {
-        const userId = options.getUser(name);
-        if (!userId || !message.guild) return null;
-
-        const mentionMatch = userId.match(/<@!?(\d+)>/);
-        const id = mentionMatch ? mentionMatch[1] : userId;
-
-        return message.guild.members.cache.get(id) ?? null;
-      },
-      getChannel: (name) => {
-        const channelId = options.getString(name);
-        if (!channelId || !message.guild) return null;
-
-        const mentionMatch = channelId.match(/<#(\d+)>/);
-        const id = mentionMatch ? mentionMatch[1] : channelId;
-
-        return message.guild.channels.fetch(id).catch(() => null);
-      },
-      getRole: (name) => {
-        const roleId = options.getString(name);
-        if (!roleId || !message.guild) return null;
-
-        const mentionMatch = roleId.match(/<@&(\d+)>/);
-        const id = mentionMatch ? mentionMatch[1] : roleId;
-
-        return message.guild.roles.fetch(id).catch(() => null);
-      },
+      getUser: name => resolved.get(name)?.user ?? null,
+      getMember: name => resolved.get(name) ?? null,
+      getChannel: name => resolved.get(name) ?? null,
+      getRole: name => resolved.get(name) ?? null,
+      getAttachment: () => null,
       getInteger: (name) => options.getInteger(name),
       getBoolean: (name) => options.getBoolean(name),
       getSubcommand: () => options.getSubcommand(),
       getSubcommandGroup: () => options.getSubcommandGroup(),
-      validateRequired: () => options.validateRequired(),
+      validateRequired: () => validation,
       _hoistedOptions: args.map((arg, index) => ({
         name: commandData?.options?.[index]?.name || `arg${index}`,
         value: arg,
@@ -166,24 +145,12 @@ export function createMockInteraction(message, commandData, args) {
 }
 
 export function supportsPrefixExecution(command) {
-  if (command.prefixOnly === false || command.slashOnly === true) {
-    return false;
-  }
-
-  const commandName = command.data?.name?.toLowerCase();
-  if (commandName && SLASH_ONLY_COMMANDS.has(commandName)) {
-    return false;
-  }
-
-  if (command.prefixExecute) {
-    return true;
-  }
-
-  return !!command.execute;
+  return !isPrefixRestrictedCommand(command) && Boolean(command.prefixExecute || command.execute);
 }
 
 export async function executePrefixCommand(command, message, args, client, prefixOverride = null, guildConfig = null) {
-  const mockInteraction = createMockInteraction(message, command.data, args);
+  if (!supportsPrefixExecution(command)) return;
+  const mockInteraction = await createMockInteraction(message, command.data, args);
   const coordinator = mockInteraction._responseCoordinator;
   const prefix = prefixOverride || getCommandPrefix();
 

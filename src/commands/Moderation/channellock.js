@@ -8,7 +8,7 @@ import {
 export default {
   data: new SlashCommandBuilder()
     .setName('channellock')
-    .setDescription('Only allow specific slash commands in a channel (Admin)')
+    .setDescription('Only allow specific commands in a channel (Admin)')
     .addSubcommand((s) =>
       s
         .setName('set')
@@ -48,7 +48,6 @@ export default {
     const client = interaction.client;
     const guildId = interaction.guildId;
     const key = `guild:${guildId}:channelLocks`;
-    const locks = (await client.db.get(key, {})) || {};
     const sub = interaction.options.getSubcommand();
 
     if (sub === 'set') {
@@ -59,8 +58,10 @@ export default {
         .map((c) => c.trim().toLowerCase().replace(/^\//, ''))
         .filter(Boolean);
 
-      locks[channel.id] = { commands };
-      await client.db.set(key, locks);
+      if (!commands.length || commands.some(name => !client.commands.has(name))) {
+        return interaction.reply({ content: 'Enter valid command names.', flags: MessageFlags.Ephemeral });
+      }
+      await client.db.updateAtomic(key, locks => ({ ...locks, [channel.id]: { commands } }));
 
       return interaction.reply({
         content:
@@ -72,8 +73,11 @@ export default {
 
     if (sub === 'off') {
       const channel = interaction.options.getChannel('channel', true);
-      delete locks[channel.id];
-      await client.db.set(key, locks);
+      await client.db.updateAtomic(key, locks => {
+        if (!locks) return;
+        delete locks[channel.id];
+        return locks;
+      });
       return interaction.reply({
         content: `✅ Lock removed from ${channel}`,
         flags: MessageFlags.Ephemeral,
@@ -81,6 +85,7 @@ export default {
     }
 
     if (sub === 'list') {
+      const locks = await client.db.get(key, {});
       const lines = Object.entries(locks).map(
         ([id, v]) => `<#${id}> → ${(v.commands || []).map((c) => `/${c}`).join(', ')}`,
       );

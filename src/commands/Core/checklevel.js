@@ -1,13 +1,6 @@
 import { SlashCommandBuilder, MessageFlags, EmbedBuilder } from 'discord.js';
 import { getUserLevelData } from '../../services/leveling/leveling.js';
-
-function isOwner(userId) {
-  const ids = String(process.env.OWNER_IDS || process.env.OWNER_ID || '')
-    .split(/[,\s]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  return ids.includes(userId);
-}
+import { isOwner } from '../../config/bot.js';
 
 export default {
   data: new SlashCommandBuilder()

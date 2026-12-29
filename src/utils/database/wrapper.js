@@ -13,14 +13,13 @@ class DatabaseWrapper {
     this.db = null;
     this.useFallback = false;
     this.connectionType = 'none';
-    this.degradedModeWarningShown = false;
     this.degradedReason = null;
   }
 
   async initialize() {
     if (this.initialized) return;
 
-    const uri = process.env.MONGODB_URI || process.env.MONGO_URI;
+    const uri = process.env.MONGODB_URI;
     if (!uri) {
       const allowMem = process.env.ALLOW_MEMORY_DB === '1';
       if (!allowMem) {
@@ -28,7 +27,7 @@ class DatabaseWrapper {
           'MONGODB_URI is missing. Refusing memory DB (would reset levels on restart).',
         );
       }
-      logger.error('MONGODB_URI missing — memory DB (ALLOW_MEMORY_DB=1)');
+      logger.warn('MONGODB_URI missing — memory DB (ALLOW_MEMORY_DB=1)');
       this.db = new MemoryStorage();
       this.useFallback = true;
       this.connectionType = 'memory';
@@ -40,7 +39,7 @@ class DatabaseWrapper {
     let lastErr = null;
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
-        logger.info(`Connecting to MongoDB Atlas (attempt ${attempt}/3)...`);
+        logger.info(`Connecting to MongoDB (attempt ${attempt}/3)...`);
         const ok = await mongoDb.connect();
         if (ok) {
           this.db = mongoDb;
@@ -48,7 +47,7 @@ class DatabaseWrapper {
           this.useFallback = false;
           this.degradedReason = null;
           this.initialized = true;
-          logger.info('✅ MongoDB Atlas initialized (levels persist here)');
+          logger.info('✅ MongoDB initialized (levels persist here)');
           return;
         }
         lastErr = new Error('mongoDb.connect returned false');
@@ -65,6 +64,16 @@ class DatabaseWrapper {
     );
   }
 
+  async close() {
+    const store = this.db ?? mongoDb;
+    this.db = null;
+    this.initialized = false;
+    this.connectionType = 'none';
+    this.useFallback = false;
+    this.degradedReason = null;
+    await store.close?.();
+  }
+
   async set(key, value, ttl = null) {
     if (typeof key === 'string' && /^guild:[^:]+:config$/.test(key)) {
       const guildId = key.split(':')[1];
@@ -77,7 +86,12 @@ class DatabaseWrapper {
   }
 
   async get(key, defaultValue = null) {
+    if (!this.isAvailable()) throw new Error('Database unavailable for read');
     return this.db.get(key, defaultValue);
+  }
+
+  async updateAtomic(key, transform) {
+    return this.db.updateAtomic(key, transform);
   }
 
   async delete(key) {
@@ -95,11 +109,7 @@ class DatabaseWrapper {
   }
 
   async increment(key, amount = 1) {
-    if (this.db.increment) return this.db.increment(key, amount);
-    const current = await this.db.get(key, 0);
-    const newValue = (Number(current) || 0) + amount;
-    await this.db.set(key, newValue);
-    return newValue;
+    return this.db.increment(key, amount);
   }
 
   async decrement(key, amount = 1) {
@@ -107,7 +117,7 @@ class DatabaseWrapper {
   }
 
   isAvailable() {
-    return this.initialized && !this.useFallback;
+    return this.initialized && Boolean(this.db);
   }
 
   isDegraded() {
@@ -144,31 +154,13 @@ export async function initializeDatabase() {
 }
 
 export async function getFromDb(key, defaultValue = null) {
-  try {
-    const value = await db.get(key);
-    return value === null || value === undefined ? defaultValue : value;
-  } catch (error) {
-    logger.error(`Error getting value for key ${key}:`, error);
-    return defaultValue;
-  }
+  return db.get(key, defaultValue);
 }
 
 export async function setInDb(key, value, ttl = null) {
-  try {
-    await db.set(key, value, ttl);
-    return true;
-  } catch (error) {
-    logger.error(`Error setting value for key ${key}:`, error);
-    return false;
-  }
+  return db.set(key, value, ttl);
 }
 
 export async function deleteFromDb(key) {
-  try {
-    await db.delete(key);
-    return true;
-  } catch (error) {
-    logger.error(`Error deleting key ${key}:`, error);
-    return false;
-  }
+  return db.delete(key);
 }

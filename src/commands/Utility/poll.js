@@ -5,7 +5,7 @@ import {
   ModalBuilder,
   TextInputBuilder,
   TextInputStyle,
-  ActionRowBuilder,
+  LabelBuilder,
 } from 'discord.js';
 
 export default {
@@ -59,41 +59,37 @@ export default {
       .setCustomId(`poll_modal:${meta}`)
       .setTitle('Create poll');
 
-    modal.addComponents(
-      new ActionRowBuilder().addComponents(
+    modal.addLabelComponents(
+      new LabelBuilder().setLabel('Question').setTextInputComponent(
         new TextInputBuilder()
           .setCustomId('question')
-          .setLabel('Question')
           .setStyle(TextInputStyle.Short)
           .setRequired(true)
           .setMaxLength(200),
       ),
-      new ActionRowBuilder().addComponents(
+      new LabelBuilder().setLabel('Options (one per line, 2–20)').setTextInputComponent(
         new TextInputBuilder()
           .setCustomId('options')
-          .setLabel('Options (one per line, 2–20)')
           .setStyle(TextInputStyle.Paragraph)
           .setRequired(true)
           .setMaxLength(500)
           .setPlaceholder('Reyna\nJett\nChamber'),
       ),
-      new ActionRowBuilder().addComponents(
+      new LabelBuilder().setLabel('Duration (e.g. 60, 90s, 2h, 1d)').setTextInputComponent(
         new TextInputBuilder()
           .setCustomId('minutes')
-          .setLabel('Duration (e.g. 60, 90s, 2h, 1d)')
           .setStyle(TextInputStyle.Short)
           .setRequired(true)
           .setMaxLength(12)
           .setValue('60'),
       ),
-      new ActionRowBuilder().addComponents(
+      new LabelBuilder().setLabel('Overrides (votes, style, tie)').setTextInputComponent(
         new TextInputBuilder()
           .setCustomId('settings')
-          .setLabel('Optional overrides (votes=yes style=both tie=random)')
           .setStyle(TextInputStyle.Short)
           .setRequired(false)
           .setMaxLength(80)
-          .setPlaceholder('Leave blank to use slash options'),
+          .setPlaceholder('votes=yes style=both tie=random'),
       ),
     );
 

@@ -1,4 +1,4 @@
-import { SlashCommandBuilder, PermissionFlagsBits, ActionRowBuilder, ButtonBuilder, ButtonStyle, ComponentType, MessageFlags } from 'discord.js';
+import { SlashCommandBuilder, InteractionContextType, PermissionFlagsBits, ActionRowBuilder, ButtonBuilder, ButtonStyle, ComponentType, MessageFlags } from 'discord.js';
 import { createEmbed, successEmbed } from '../../utils/embeds.js';
 import { getModerationCases } from '../../utils/moderation.js';
 import { logger } from '../../utils/logger.js';
@@ -9,7 +9,7 @@ export default {
         .setName('cases')
         .setDescription('View moderation cases and audit logs')
         .setDefaultMemberPermissions(PermissionFlagsBits.ViewAuditLog)
-        .setDMPermission(false)
+        .setContexts(InteractionContextType.Guild)
         .addStringOption(option =>
             option.setName('filter')
                 .setDescription('Filter cases by type or user')
@@ -35,7 +35,7 @@ export default {
     category: 'moderation',
 
     async execute(interaction, config, client) {
-        const deferSuccess = await InteractionHelper.safeDefer(interaction);
+        const deferSuccess = await InteractionHelper.safeDefer(interaction, { flags: MessageFlags.Ephemeral });
         if (!deferSuccess) {
             logger.warn(`Cases interaction defer failed`, {
                 userId: interaction.user.id,
@@ -129,43 +129,48 @@ export default {
 
             const collector = message.createMessageComponentCollector({
                 componentType: ComponentType.Button,
-time: 120000
+                time: 120000
             });
 
             collector.on('collect', async (buttonInteraction) => {
-                await buttonInteraction.deferUpdate();
+                try {
+                    await buttonInteraction.deferUpdate();
 
-                if (buttonInteraction.user.id !== interaction.user.id) {
-                    await buttonInteraction.followUp({
-                        content: 'You cannot use these buttons. Run `/cases` to get your own case view.',
-                        flags: MessageFlags.Ephemeral
+                    if (buttonInteraction.user.id !== interaction.user.id) {
+                        await buttonInteraction.followUp({
+                            content: 'You cannot use these buttons. Run `/cases` to get your own case view.',
+                            flags: MessageFlags.Ephemeral
+                        });
+                        return;
+                    }
+
+                    const { customId } = buttonInteraction;
+
+                    if (customId === 'prev_page' && currentPage > 1) {
+                        currentPage--;
+                    } else if (customId === 'next_page' && currentPage < totalPages) {
+                        currentPage++;
+                    }
+
+                    await interaction.editReply({
+                        embeds: [createCasesEmbed(currentPage)],
+                        components: [createNavigationRow(currentPage)]
                     });
-                    return;
+                } catch (error) {
+                    logger.warn('Case navigation failed', { code: error.code });
+                    if ([10008, 10062, 10015].includes(error.code)) collector.stop('deleted');
                 }
-
-                const { customId } = buttonInteraction;
-
-                if (customId === 'prev_page' && currentPage > 1) {
-                    currentPage--;
-                } else if (customId === 'next_page' && currentPage < totalPages) {
-                    currentPage++;
-                }
-
-                await interaction.editReply({
-                    embeds: [createCasesEmbed(currentPage)],
-                    components: [createNavigationRow(currentPage)]
-                });
             });
 
             collector.on('end', async () => {
-                const disabledRow = createNavigationRow(currentPage);
-                disabledRow.components.forEach(button => button.setDisabled(true));
-                
                 try {
-                    await message.edit({
+                    const disabledRow = createNavigationRow(currentPage);
+                    disabledRow.components.forEach(button => button.setDisabled(true));
+                    await interaction.editReply({
                         components: [disabledRow]
                     });
                 } catch (error) {
+                    logger.debug('Case controls expired', { code: error.code });
                 }
             });
 

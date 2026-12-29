@@ -136,31 +136,20 @@ export const getColor = (path, fallback = "#000000") => {
 };
 
 export async function getGuildBirthdays(client, guildId) {
-    const key = getGuildBirthdaysKey(guildId);
-    try {
-        if (!client.db || typeof client.db.get !== "function") {
-            logger.error("Database client is not available for getGuildBirthdays.");
-            return {};
-        }
-
-        const rawData = await client.db.get(key, {});
-        return unwrapReplitData(rawData) || {};
-    } catch (error) {
-        logger.error(`Error retrieving birthdays for guild ${guildId}:`, error);
-        return {};
-    }
+    const raw = await client.db.get(getGuildBirthdaysKey(guildId));
+    return unwrapReplitData(raw) ?? {};
 }
 
 export async function setBirthday(client, guildId, userId, month, day, year = null) {
   try {
-    if (!client.db || typeof client.db.set !== 'function') {
+    if (!client.db || typeof client.db.updateAtomic !== 'function') {
       logger.error('Database client is not available for setBirthday.');
       return false;
     }
     const key = getGuildBirthdaysKey(guildId);
-    const birthdays = await getGuildBirthdays(client, guildId);
-    birthdays[userId] = { month, day, year };
-    await client.db.set(key, birthdays);
+    await client.db.updateAtomic(key, raw => ({
+      ...unwrapReplitData(raw), [userId]: { month, day, year },
+    }));
     return true;
   } catch (error) {
     logger.error(`Error setting birthday for user ${userId}:`, error);
@@ -170,17 +159,17 @@ export async function setBirthday(client, guildId, userId, month, day, year = nu
 
 export async function deleteBirthday(client, guildId, userId) {
     try {
-        if (!client.db || typeof client.db.set !== "function") {
+        if (!client.db || typeof client.db.updateAtomic !== 'function') {
             logger.error("Database client is not available for deleteBirthday.");
             return false;
         }
 
         const key = getGuildBirthdaysKey(guildId);
-        const birthdays = await getGuildBirthdays(client, guildId);
-        if (birthdays[userId]) {
+        await client.db.updateAtomic(key, raw => {
+            const birthdays = unwrapReplitData(raw) ?? {};
             delete birthdays[userId];
-            await client.db.set(key, birthdays);
-        }
+            return birthdays;
+        });
         return true;
     } catch (error) {
         logger.error(`Error deleting birthday for user ${userId} in guild ${guildId}:`, error);
@@ -195,14 +184,6 @@ export function getMonthName(monthNum) {
     ];
     const index = Math.max(0, Math.min(monthNum - 1, 11));
     return monthNum >= 1 && monthNum <= 12 ? months[index] : 'Invalid Month';
-}
-
-function isPostgresSqlReady(dbWrapper) {
-    return Boolean(
-        dbWrapper?.db?.pool &&
-        typeof dbWrapper.db.isAvailable === 'function' &&
-        dbWrapper.db.isAvailable(),
-    );
 }
 
 async function getEndedGiveawaysFromKv(client) {
@@ -230,12 +211,12 @@ async function getEndedGiveawaysFromKv(client) {
         const giveaways = Array.isArray(unwrapped) ? unwrapped : Object.values(unwrapped);
 
         for (const giveaway of giveaways) {
-            if (!giveaway?.messageId || giveaway.ended || giveaway.isEnded) {
+            if (!giveaway?.messageId || ((giveaway.ended || giveaway.isEnded) && !giveaway.deliveryPending)) {
                 continue;
             }
 
             const endTime = giveaway.endsAt || giveaway.endTime;
-            if (!endTime || now < Number(endTime)) {
+            if (!giveaway.deliveryPending && (!endTime || now < Number(endTime))) {
                 continue;
             }
 
@@ -254,23 +235,10 @@ async function getEndedGiveawaysFromKv(client) {
 
 export async function getEndedGiveaways(client) {
     try {
-        const wrapper = client?.db;
-        if (!wrapper || typeof wrapper.get !== 'function') {
-            return [];
-        }
-
-        if (wrapper.isDegraded?.()) {
-            logger.debug('Postgres SQL unavailable for ended giveaways; scanning key-value store');
-        }
-
         return await getEndedGiveawaysFromKv(client);
     } catch (error) {
         logger.error('Error getting ended giveaways:', error);
-        try {
-            return await getEndedGiveawaysFromKv(client);
-        } catch {
-            return [];
-        }
+        return [];
     }
 }
 
@@ -279,19 +247,6 @@ export async function markGiveawayEnded(client, giveawayId, endedData) {
         const wrapper = client?.db;
         if (!wrapper || typeof wrapper.get !== 'function') {
             return false;
-        }
-
-        if (isPostgresSqlReady(wrapper)) {
-            const { pgConfig } = await import('../config/database/postgres.js');
-
-            await wrapper.db.pool.query(
-                `UPDATE ${pgConfig.tables.giveaways} 
-                 SET data = $1, updated_at = NOW() 
-                 WHERE id = $2`,
-                [endedData, giveawayId],
-            );
-
-            return true;
         }
 
         const guildId = endedData?.guildId;
@@ -313,29 +268,17 @@ function normalizeWelcomeConfig(raw = {}) {
     const channelId = base.channelId ?? null;
     const goodbyeChannelId = base.goodbyeChannelId ?? null;
 
-    const welcomeMessage = base.welcomeMessage ?? "Welcome {user} to {server}!";
-    const leaveMessage = base.leaveMessage ?? "{user.tag} has left the server.";
-
-    const welcomeEmbed = base.welcomeEmbed ?? {
-        title: "🎉 Welcome!",
-        description: "Welcome {user} to {server}!",
-        color: getColor("success"),
-        thumbnail: true,
-        footer: "Welcome to {server}!"
-    };
-
-    const leaveEmbed = base.leaveEmbed ?? {
-        title: "👋 Goodbye",
-        description: "{user.tag} has left the server.",
-        color: getColor("error"),
-        thumbnail: true,
-        footer: "Goodbye from {server}!"
-    };
+    const welcomeMessage = base.welcomeMessage ?? '';
+    const leaveMessage = base.leaveMessage ?? '';
+    const welcomeEmbed = base.welcomeEmbed ?? {};
+    const leaveEmbed = base.leaveEmbed ?? {};
 
     const roleIds = Array.isArray(base.roleIds) ? base.roleIds : [];
 
     return {
         ...base,
+        welcomeConfigured: base.welcomeConfigured ?? Boolean(channelId && (welcomeMessage || welcomeEmbed.description)),
+        goodbyeConfigured: base.goodbyeConfigured ?? Boolean(goodbyeChannelId && (leaveMessage || leaveEmbed.description)),
         enabled: Boolean(base.enabled),
         channelId,
         welcomeMessage,
@@ -358,52 +301,25 @@ function normalizeWelcomeConfig(raw = {}) {
 }
 
 export async function getWelcomeConfig(client, guildId) {
-    if (!client.db) {
-        logger.warn('Database not available for getWelcomeConfig');
-        return normalizeWelcomeConfig();
-    }
-    
-    const key = getWelcomeConfigKey(guildId);
-    try {
-        const config = await client.db.get(key, {});
-        const unwrapped = unwrapReplitData(config);
-        return normalizeWelcomeConfig(unwrapped);
-    } catch (error) {
-        logger.error(`Error getting welcome config for guild ${guildId}:`, error);
-        return normalizeWelcomeConfig();
-    }
+    const config = await client.db.get(getWelcomeConfigKey(guildId));
+    return normalizeWelcomeConfig(unwrapReplitData(config));
 }
 
 export async function saveWelcomeConfig(client, guildId, config) {
-    const key = getWelcomeConfigKey(guildId);
-    try {
-        if (!client.db || typeof client.db.set !== 'function') {
-            logger.error('Database client is not available for saveWelcomeConfig.');
-            return false;
-        }
-
-        const existingConfig = await getWelcomeConfig(client, guildId);
-        const mergedConfig = { ...existingConfig, ...config };
-        
-        await client.db.set(key, mergedConfig);
-        return true;
-    } catch (error) {
-        logger.error(`Error saving welcome config for guild ${guildId}:`, error);
-        return false;
-    }
+    await client.db.updateAtomic(getWelcomeConfigKey(guildId), raw => {
+        const existing = normalizeWelcomeConfig(unwrapReplitData(raw));
+        return normalizeWelcomeConfig({
+            ...existing, ...config,
+            welcomeConfigured: config.welcomeConfigured ?? (existing.welcomeConfigured || 'welcomeMessage' in config || 'welcomeEmbed' in config),
+            goodbyeConfigured: config.goodbyeConfigured ?? (existing.goodbyeConfigured || 'leaveMessage' in config || 'leaveEmbed' in config),
+        });
+    });
+    return true;
 }
 
 export async function updateWelcomeConfig(client, guildId, updates) {
-    try {
-        const currentConfig = await getWelcomeConfig(client, guildId);
-        const updatedConfig = { ...currentConfig, ...updates };
-        
-        await saveWelcomeConfig(client, guildId, updatedConfig);
-        return updatedConfig;
-    } catch (error) {
-        logger.error(`Error updating welcome config for guild ${guildId}:`, error);
-        throw error;
-    }
+    await saveWelcomeConfig(client, guildId, updates);
+    return getWelcomeConfig(client, guildId);
 }
 
 export async function getLevelingConfig(client, guildId) {
@@ -424,17 +340,7 @@ export async function getLevelingConfig(client, guildId) {
         return config;
     } catch (error) {
         logger.error('Error getting leveling config:', error);
-        return {
-            enabled: false,
-            xpPerMessage: 10,
-            xpPerMinute: 60,
-            cooldownEnabled: true,
-            messageLengthMultiplier: true,
-            levelUpMessages: true,
-            levelUpChannel: null,
-            roles: {},
-            milestones: {}
-        };
+        throw error;
     }
 }
 
@@ -476,14 +382,7 @@ export async function getUserLevelData(client, guildId, userId) {
         return levelData;
     } catch (error) {
         logger.error(`Error getting level data for user ${userId} in guild ${guildId}:`, error);
-        return {
-            xp: 0,
-            level: 0,
-            totalXp: 0,
-            lastMessage: 0,
-            rank: 0,
-            xpToNextLevel: getXpForLevel(1)
-        };
+        throw error;
     }
 }
 
@@ -1161,8 +1060,4 @@ export function formatChannelName(template, variables) {
 formatted = formatted.substring(0, 100);
     
     return formatted || 'Voice Channel';
-}
-
-function generateCaseId() {
-    return `${Date.now().toString(36)}-${Math.random().toString(36).substr(2, 4)}`;
 }

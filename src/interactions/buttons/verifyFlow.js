@@ -7,23 +7,8 @@ import {
 } from 'discord.js';
 import { getVerifyConfig } from '../../services/verifyConfig.js';
 
-const pending = (globalThis.__yuriVerifyPending ??= new Map());
+import { getPending, setPending, clearPending } from '../../services/verifySessions.js';
 
-function keyOf(i) {
-  return `${i.guildId}:${i.user.id}`;
-}
-function getPending(i) {
-  return pending.get(keyOf(i)) || {};
-}
-function setPending(i, data) {
-  const key = keyOf(i);
-  const next = { ...getPending(i), ...data };
-  pending.set(key, next);
-  return next;
-}
-function clearPending(i) {
-  pending.delete(keyOf(i));
-}
 function summary(s) {
   return [
     s.age ? `**Age:** ${s.age}` : '**Age:** —',
@@ -67,7 +52,7 @@ function backButton(id) {
   );
 }
 async function assignRole(member, roleName, allowedNames) {
-  if (!roleName) return;
+  if (!allowedNames.includes(roleName)) throw new Error('Verification options changed. Please start again.');
   const guild = member.guild;
   const me = guild.members.me;
   if (!me?.permissions.has('ManageRoles')) throw new Error('I need **Manage Roles**.');
@@ -81,8 +66,9 @@ async function assignRole(member, roleName, allowedNames) {
     throw new Error(`Move my role **above** **${roleName}**.`);
   }
   const remove = member.roles.cache.filter((r) => allowedNames.includes(r.name) && r.id !== role.id);
-  if (remove.size) await member.roles.remove(remove).catch(() => {});
+  if (remove.size) await member.roles.remove(remove);
   if (!member.roles.cache.has(role.id)) await member.roles.add(role);
+  return role.id;
 }
 async function safeError(interaction, message) {
   const payload = { content: `❌ ${message}`, flags: MessageFlags.Ephemeral };
@@ -99,6 +85,7 @@ export default [
       try {
         if (await blockIfVerified(interaction)) return;
         const cfg = await getVerifyConfig(interaction.client, interaction.guildId);
+        if (!getPending(interaction).age) return safeError(interaction, 'Session expired.');
         setPending(interaction, { age: null, gender: null, rank: null });
         await interaction.update({
           content: '**Step 1/3 — Age**\n_Only you see this. The channel panel stays for everyone._',
@@ -158,24 +145,31 @@ export default [
         if (!state.age || !state.gender || !state.rank) {
           return safeError(interaction, 'Session expired. Use the panel again.');
         }
-        const cfg = await getVerifyConfig(interaction.client, interaction.guildId);
-        await interaction.deferUpdate();
-        const member = interaction.member;
-        await assignRole(member, state.age, cfg.ages.map((a) => a.roleName));
-        await assignRole(member, state.gender, cfg.genders.map((g) => g.roleName));
-        await assignRole(member, state.rank, cfg.ranks.map((r) => r.roleName));
-        const verifiedRole = interaction.guild.roles.cache.find((r) => r.name === 'Verified');
-        if (verifiedRole) {
-          const me = interaction.guild.members.me;
-          if (
-            me?.permissions.has('ManageRoles') &&
-            verifiedRole.position < me.roles.highest.position &&
-            !verifiedRole.managed
-          ) {
-            await member.roles.add(verifiedRole).catch(() => {});
-          }
-        }
         clearPending(interaction);
+        await interaction.deferUpdate();
+        const cfg = await getVerifyConfig(interaction.client, interaction.guildId);
+        const member = interaction.member;
+        const verified = interaction.guild.roles.cache.find(role => role.name === 'Verified');
+        const me = interaction.guild.members.me;
+        if (!verified || verified.managed || !me?.permissions.has('ManageRoles') ||
+            verified.position >= me.roles.highest.position) {
+          return safeError(interaction, 'Verification failed. Staff must configure a manageable Verified role.');
+        }
+        const assigned = [];
+        try {
+          for (const [choice, group] of [[state.age, cfg.ages], [state.gender, cfg.genders], [state.rank, cfg.ranks]]) {
+            assigned.push(await assignRole(member, choice, group.map(o => o.roleName)));
+          }
+          await member.roles.add(verified);
+          const refreshed = await interaction.guild.members.fetch({ user: member.id, force: true });
+          if (![...assigned, verified.id].every(id => refreshed.roles.cache.has(id))) {
+            throw new Error('Role assignment incomplete');
+          }
+        } catch {
+          return safeError(interaction, assigned.length
+            ? 'Verification incomplete. Some roles may have been assigned. Please contact staff.'
+            : 'Role assignment failed. Please contact staff.');
+        }
         await interaction.editReply({
           content: `🎉 **You are verified!**\n\n${summary(state)}\n\nWelcome to **BANORANT CAFE** 🎮`,
           components: [],

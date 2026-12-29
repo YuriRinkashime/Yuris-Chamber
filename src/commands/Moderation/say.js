@@ -59,7 +59,7 @@ export default {
       .setLabel('3. Button text (optional)')
       .setStyle(TextInputStyle.Short)
       .setRequired(false)
-      .setMaxLength(80)
+      .setMaxLength(45)
       .setPlaceholder('e.g. Rules / Website / Join');
 
     const btnTarget = new TextInputBuilder()

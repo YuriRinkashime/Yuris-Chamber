@@ -1,225 +1,146 @@
-import 'dotenv/config';
-import { Client, Collection, GatewayIntentBits, Partials } from 'discord.js';
-import { REST } from '@discordjs/rest';
+import { Client, Collection, Events, Options, GatewayIntentBits, Partials } from 'discord.js';
 import cron from 'node-cron';
-
+import { ExpiringMap } from './utils/expiringMap.js';
 import config from './config/application.js';
-import { initializeDatabase } from './utils/database.js';
-import { getGuildConfig } from './services/config/guildConfig.js';
+import { validateConfig } from './config/bot.js';
+import { db, initializeDatabase } from './utils/database.js';
 import { logger, startupLog, shutdownLog } from './utils/logger.js';
 import { checkBirthdays } from './services/birthdayService.js';
 import { checkGiveaways } from './services/giveawayService.js';
-import { loadCommands, registerCommands as registerSlashCommands } from './handlers/loaders/commandLoader.js';
-import { runSafeTask, handleTaskError, ErrorCodes } from './utils/errorHandler.js';
-import pkg from '../package.json' with { type: 'json' };
-import { startServer } from './server.js';
-import { loadRuntimeSettings } from './services/runtimeSettings.js';
 import { checkPolls } from './services/pollService.js';
+import { loadRuntimeSettings } from './services/runtimeSettings.js';
+import { loadCommands, registerCommands } from './handlers/loaders/commandLoader.js';
+import loadEvents from './handlers/loaders/events.js';
+import loadInteractions from './handlers/loaders/interactions.js';
+import { runSafeTask } from './utils/errorHandler.js';
+import { MusicManager, parseLavalinkNodes } from './music/musicManager.js';
 
-class YurisChamber extends Client {
-  constructor() {
-      super({
+export default class YurisChamber extends Client {
+  constructor({ exit = code => process.exit(code) } = {}) {
+    super({
+      makeCache: Options.cacheWithLimits({
+        ...Options.DefaultMakeCacheSettings,
+        MessageManager: 20,
+        ReactionManager: 10,
+        ReactionUserManager: 10,
+        GuildMemberManager: {
+          maxSize: 200,
+          keepOverLimit: member => member.id === member.client.user?.id,
+        },
+        UserManager: {
+          maxSize: 500,
+          keepOverLimit: user => user.id === user.client.user?.id,
+        },
+      }),
+      sweepers: {
+        ...Options.DefaultSweeperSettings,
+        messages: { interval: 300, lifetime: 600 },
+      },
       intents: [
         GatewayIntentBits.Guilds,
         GatewayIntentBits.GuildMembers,
         GatewayIntentBits.GuildMessages,
         GatewayIntentBits.GuildMessageReactions,
         GatewayIntentBits.MessageContent,
-        GatewayIntentBits.DirectMessages,
-        GatewayIntentBits.GuildBans,
+        GatewayIntentBits.GuildModeration,
+        GatewayIntentBits.GuildVoiceStates,
       ],
       partials: [Partials.Channel, Partials.Message],
     });
-    
+
     this.config = config;
     this.commands = new Collection();
     this.events = new Collection();
     this.buttons = new Collection();
     this.selectMenus = new Collection();
     this.modals = new Collection();
-    this.cooldowns = new Collection();
-    this.db = null;
-    this.rest = new REST({ version: '10' }).setToken(config.bot.token);
+    this.cooldowns = new ExpiringMap();
+    this.db = db;
+    this.music = null;
+    this.jobs = [];
+    this.exit = exit;
+    this.exitCode = 0;
+
+    this.setupMusic();
+  }
+
+  setupMusic() {
+    let nodes = [];
+    try {
+      nodes = parseLavalinkNodes(process.env);
+    } catch (error) {
+      logger.error(`Invalid Lavalink configuration: ${error.message}`);
+      return;
+    }
+
+    if (!nodes.length) return;
+
+    this.music = new MusicManager(this, { nodes });
+    this.on('raw', (packet) => this.music?.sendRawData(packet));
+    this.once(Events.ClientReady, () => {
+      this.music?.init().catch((error) => {
+        logger.error('Failed to initialize MusicManager', error);
+      });
+    });
   }
 
   async start() {
-    try {
-      startupLog("Starting Yuri's Chamber...");
-      await new Promise(resolve => setTimeout(resolve, 1000));
-      
-      startupLog('Initializing database...');
-      const dbInstance = await initializeDatabase();
-      this.db = dbInstance.db;
+    const errors = validateConfig();
+    if (errors.length) throw new Error(errors.join('\n'));
 
-      const guildId = process.env.GUILD_ID;
-      if (guildId) {
-        await loadRuntimeSettings(this, guildId);
-      }
+    startupLog("Starting Yuri's Chamber...");
+    await loadCommands(this);
+    await loadEvents(this);
+    await loadInteractions(this);
+    if (this.stopping) return;
+    await initializeDatabase();
+    if (this.stopping) return;
+    await loadRuntimeSettings(this);
+    if (this.stopping) return;
 
-      startServer(this);
-      const dbStatus = this.db.getStatus();
-      if (dbStatus.isDegraded) {
-        logger.warn('');
-        logger.warn('╔═══════════════════════════════════════════════════════╗');
-        logger.warn('║ ⚠️  DATABASE RUNNING IN DEGRADED MODE                 ║');
-        logger.warn('║ Connection: In-Memory Storage (PostgreSQL unavailable)║');
-        logger.warn('╚═══════════════════════════════════════════════════════╝');
-        logger.warn('');
-      } else {
-        startupLog(`✅ Database Status: ${dbStatus.connectionType} (fully operational)`);
-      }
-      
-      startupLog('Starting external Auth Web Server...');
-      
-      startupLog('Loading commands...');
-      await loadCommands(this);
-      startupLog(`Commands loaded: ${this.commands.size}`);
-      
-      startupLog('Loading handlers...');
-      await this.loadHandlers();
-      startupLog('Handlers loaded');
-      
-      startupLog('Logging into Discord...');
-      await this.login(this.config.bot.token);
-      startupLog('Discord login successful');
-      
-      startupLog('Registering slash commands globally...');
-      await this.registerCommands();
-      startupLog('Slash commands registration complete');
-      
-      const databaseMode = dbStatus.isDegraded
-        ? 'Optional in-memory mode'
-        : 'Connected';
-      startupLog(
-        `ONLINE ✅ | ${this.commands.size} commands loaded | Database: ${databaseMode}`
-      );
-
-      try {
-        const { reloadAiModels } = await import('./services/aiService.js');
-        await reloadAiModels(this);
-        startupLog('AI models catalog loaded');
-      } catch (e) {
-        console.warn('AI models reload skipped:', e?.message || e);
-      }
-      
-      this.setupCronJobs();
-    } catch (error) {
-      logger.error('Failed to start bot:', error);
-      process.exit(1);
-    }
+    await this.login(this.config.bot.token);
+    if (this.stopping) return;
+    await registerCommands(this, { clientId: this.config.bot.clientId });
+    if (this.stopping) return;
+    this.setupCronJobs();
+    startupLog(`Online with ${this.commands.size} commands and ${this.db.getConnectionType()} storage`);
   }
 
   setupCronJobs() {
-    cron.schedule('0 6 * * *', runSafeTask('birthday_check', () => checkBirthdays(this)));
-    cron.schedule('* * * * *', runSafeTask('giveaway_check', () => checkGiveaways(this)));
-    cron.schedule('* * * * *', runSafeTask('poll_check', () => checkPolls(this)));
-    // counters feature removed
-    // cron.schedule('*/15 * * * *', runSafeTask('counter_update', () => this.updateAllCounters()));
+    for (const [name, schedule, task] of [
+      ['birthday_check', '*/15 * * * *', checkBirthdays],
+      ['giveaway_check', '* * * * *', checkGiveaways],
+      ['poll_check', '* * * * *', checkPolls],
+      ['cooldown_sweep', '* * * * *', client => client.cooldowns.sweep()],
+    ]) {
+      this.jobs.push(cron.schedule(schedule, runSafeTask(name, () => task(this)), { noOverlap: true }));
+    }
   }
 
-  async updateAllCounters() {
-    // Server counters feature removed — no-op so cron does not spam errors
-    return;
+  shutdown(reason, code = 0) {
+    // Concurrent signals share cleanup. A fatal error still determines the exit status.
+    this.exitCode = Math.max(this.exitCode, code);
+    this.stopping ??= this.stopResources(reason);
+    return this.stopping;
   }
 
-  async loadHandlers() {
-    const handlers = [
-      { path: 'events', type: 'default', required: true },
-      { path: 'interactions', type: 'default', required: true }
-    ];
-
-    for (const handler of handlers) {
+  async stopResources(reason) {
+    shutdownLog(`Stopping bot (${reason})`);
+    const cleanup = async (label, stop) => {
       try {
-        const module = await import(`./handlers/loaders/${handler.path}.js`);
-        const loaderFn = handler.type.startsWith('named:')
-          ? module[handler.type.split(':')[1]]
-          : module.default;
-
-        if (typeof loaderFn === 'function') {
-          await loaderFn(this);
-        } else {
-          throw new Error(`Invalid loader export from ${handler.path}`);
-        }
+        await stop();
       } catch (error) {
-        if (handler.required) {
-          logger.error(`❌ Failed to load required handler ${handler.path}:`, error.message);
-          throw error;
-        }
+        logger.error(`Failed to stop ${label}`, error);
+        this.exitCode = 1;
       }
+    };
+    await Promise.all(this.jobs.map(job => cleanup('cron job', () => job.stop())));
+    if (this.music) {
+      await cleanup('music', () => this.music.shutdown());
     }
-  }
-
-  async registerCommands() {
-    try {
-      await registerSlashCommands(this, { clientId: this.config.bot.clientId });
-    } catch (error) {
-      logger.error('Error registering commands:', error);
-    }
-  }
-
-  async shutdown(reason = 'UNKNOWN') {
-    shutdownLog(`Bot is shutting down (${reason})...`);
-    
-    try {
-      cron.getTasks().forEach(task => task.stop());
-
-      if (this.db && this.db.db) {
-        try {
-          if (this.db.db.pool) {
-            await this.db.db.pool.end();
-          }
-        } catch (error) {
-          logger.warn('Error closing database pool:', error.message);
-        }
-      }
-
-      if (this.isReady()) {
-        try {
-          this.destroy();
-        } catch (error) {
-          logger.warn('Discord client destroy warning:', error.message);
-        }
-      }
-
-      shutdownLog('Bot stopped successfully.');
-      process.exit(0);
-    } catch (error) {
-      logger.error('Error during graceful shutdown:', error);
-      process.exit(1);
-    }
+    await cleanup('Discord', () => this.destroy());
+    await cleanup('database', () => this.db.close());
+    shutdownLog('Bot stopped.');
+    this.exit(this.exitCode);
   }
 }
-
-try {
-  const bot = new YurisChamber();
-  
-  const setupShutdown = () => {
-    process.on('SIGTERM', () => bot.shutdown('SIGTERM'));
-    process.on('SIGINT', () => bot.shutdown('SIGINT'));
-    
-    process.on('uncaughtException', (error) => {
-      handleTaskError('uncaught_exception', error, { fatal: true });
-      bot.shutdown('UNCAUGHT_EXCEPTION');
-    });
-
-    process.on('unhandledRejection', (reason) => {
-      const code = reason?.code;
-      if (code === 10062 || code === 40060 || code === 50027) return;
-      
-      handleTaskError('unhandled_rejection', reason instanceof Error ? reason : new Error(String(reason)), {
-        errorCode: ErrorCodes.UNHANDLED_REJECTION,
-      });
-    });
-  };
-  
-  setupShutdown();
-  bot.start().catch((error) => {
-    logger.error('Fatal error during bot startup:', error);
-    bot.shutdown('STARTUP_ERROR');
-  });
-} catch (error) {
-  logger.error('Fatal error during bot startup:', error);
-  process.exit(1);
-}
-
-export default YurisChamber;

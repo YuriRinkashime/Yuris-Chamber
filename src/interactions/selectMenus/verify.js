@@ -5,25 +5,9 @@ import {
   ButtonStyle,
   MessageFlags,
 } from 'discord.js';
-import { getVerifyConfig, buildRoleMap } from '../../services/verifyConfig.js';
+import { getVerifyConfig } from '../../services/verifyConfig.js';
 
-const pending = (globalThis.__yuriVerifyPending ??= new Map());
-
-function keyOf(i) {
-  return `${i.guildId}:${i.user.id}`;
-}
-function getPending(i) {
-  return pending.get(keyOf(i)) || {};
-}
-function setPending(i, data) {
-  const key = keyOf(i);
-  const next = { ...getPending(i), ...data };
-  pending.set(key, next);
-  setTimeout(() => {
-    if (pending.get(key) === next) pending.delete(key);
-  }, 15 * 60 * 1000).unref?.();
-  return next;
-}
+import { setPending } from '../../services/verifySessions.js';
 
 function summary(s) {
   return [
@@ -94,8 +78,7 @@ export default [
       try {
         if (await blockIfVerified(interaction)) return;
         const cfg = await getVerifyConfig(interaction.client, interaction.guildId);
-        const map = buildRoleMap(cfg);
-        const roleName = map[interaction.values[0]];
+        const roleName = cfg.ages.find(o => o.value === interaction.values[0])?.roleName;
         if (!roleName) return safeError(interaction, 'Unknown age option.');
         setPending(interaction, { age: roleName, gender: null, rank: null });
 
@@ -119,8 +102,7 @@ export default [
       try {
         if (await blockIfVerified(interaction)) return;
         const cfg = await getVerifyConfig(interaction.client, interaction.guildId);
-        const map = buildRoleMap(cfg);
-        const roleName = map[interaction.values[0]];
+        const roleName = cfg.genders.find(o => o.value === interaction.values[0])?.roleName;
         if (!roleName) return safeError(interaction, 'Unknown gender option.');
         const state = setPending(interaction, { gender: roleName, rank: null });
         if (!state.age) return safeError(interaction, 'Session expired. Use the panel again.');
@@ -142,8 +124,7 @@ export default [
       try {
         if (await blockIfVerified(interaction)) return;
         const cfg = await getVerifyConfig(interaction.client, interaction.guildId);
-        const map = buildRoleMap(cfg);
-        const roleName = map[interaction.values[0]];
+        const roleName = cfg.ranks.find(o => o.value === interaction.values[0])?.roleName;
         if (!roleName) return safeError(interaction, 'Unknown rank option.');
         const state = setPending(interaction, { rank: roleName });
         if (!state.age || !state.gender) return safeError(interaction, 'Session expired.');

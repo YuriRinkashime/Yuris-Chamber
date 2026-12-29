@@ -8,7 +8,7 @@ import {
   TextInputStyle,
   ActionRowBuilder,
 } from 'discord.js';
-import { getWelcomeConfig, setInDb } from '../../utils/database.js';
+import { saveWelcomeConfig } from '../../utils/database.js';
 import { DEFAULT_BANORANT_WELCOME, DEFAULT_BANORANT_GOODBYE } from '../../utils/welcomeTemplates.js';
 
 export default {
@@ -60,16 +60,15 @@ export default {
   async execute(interaction) {
     const sub = interaction.options.getSubcommand();
     const guildId = interaction.guild.id;
-    const key = `guild:${guildId}:welcome`;
 
     if (sub === 'off') {
-      let config = (await getWelcomeConfig(interaction.client, guildId)) || {};
+      const config = {};
       const type = interaction.options.getString('type');
 
       if (type === 'welcome' || type === 'both') config.enabled = false;
       if (type === 'goodbye' || type === 'both') config.goodbyeEnabled = false;
 
-      await setInDb(key, config);
+      await saveWelcomeConfig(interaction.client, guildId, config);
 
       return interaction.reply({
         content: `✅ Turned off: **${type}**`,

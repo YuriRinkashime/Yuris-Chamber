@@ -6,7 +6,6 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { AsyncLocalStorage } from 'async_hooks';
 import crypto from 'crypto';
-import { pushLog } from './logBuffer.js';
 
 const traceStorage = new AsyncLocalStorage();
 
@@ -52,7 +51,7 @@ export function getTraceId() {
 }
 
 const { createLogger, format, transports } = winston;
-const { combine, timestamp, printf, colorize, errors, json } = format;
+const { combine, timestamp, printf, colorize, errors } = format;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -155,28 +154,18 @@ const enforceLogSchema = format((info) => {
   return info;
 });
 
-const mirrorToDashboard = format((info) => {
-  try {
-    const level = info.displayLevel || info.level || 'info';
-    const msg = info.stack || info.message || '';
-    pushLog(level, msg);
-  } catch (_) {}
-  return info;
-});
-
 const logger = createLogger({
   level: resolvedLogLevel,
-    format: combine(
+  format: combine(
     attachTraceContext(),
     enforceLogSchema(),
-    mirrorToDashboard(),
     timestamp({ format: 'YYYY-MM-DD HH:mm:ss' }),
     errors({ stack: true }),
     format.json()
   ),
   
   defaultMeta: { service: 'yuris-chamber' },
-  transports: [
+  transports: process.env.LOG_TO_FILE === 'true' ? [
     new transports.DailyRotateFile({
       filename: path.join(__dirname, '../../logs/error-%DATE%.log'),
       level: 'error',
@@ -190,52 +179,18 @@ const logger = createLogger({
       maxFiles: '7d',
       zippedArchive: true,
     }),
-  ],
-  exceptionHandlers: [
-    new transports.DailyRotateFile({
-      filename: path.join(__dirname, '../../logs/exceptions-%DATE%.log'),
-      maxSize: '20m',
-      maxFiles: '14d',
-      zippedArchive: true,
-    }),
-  ],
-  rejectionHandlers: [
-    new transports.DailyRotateFile({
-      filename: path.join(__dirname, '../../logs/rejections-%DATE%.log'),
-      maxSize: '20m',
-      maxFiles: '14d',
-      zippedArchive: true,
-    }),
-  ],
+  ] : [],
 });
 
-if (process.env.NODE_ENV !== 'production') {
-  logger.add(new transports.Console({
-    format: combine(
-      colorize(),
-      timestamp({ format: 'HH:mm:ss' }),
-      errors({ stack: true }),
-      logFormat
-    ),
-    level: resolvedLogLevel,
-  }));
-} else {
-  logger.add(new transports.Console({
-    format: combine(
-      colorize(),
-      timestamp({ format: 'HH:mm:ss' }),
-      errors({ stack: true }),
-      logFormat
-    ),
-    level: resolvedLogLevel,
-  }));
-}
-
-logger.stream = {
-  write: (message) => {
-    logger.info(message.trim());
-  },
-};
+logger.add(new transports.Console({
+  format: combine(
+    colorize(),
+    timestamp({ format: 'HH:mm:ss' }),
+    errors({ stack: true }),
+    logFormat
+  ),
+  level: resolvedLogLevel,
+}));
 
 if (pendingInvalidLevelWarning) {
   logger.warn(pendingInvalidLevelWarning);

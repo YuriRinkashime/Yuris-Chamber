@@ -1,5 +1,6 @@
 import {
   MessageFlags,
+  PermissionFlagsBits as P,
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
@@ -19,6 +20,7 @@ export default {
   name: 'say_modal',
 
   async execute(interaction, client, args = []) {
+    if (!interaction.deferred) await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const channelId = args[0] || interaction.customId.split(':')[1];
     let content = interaction.fields.getTextInputValue('content') || '';
     const mentionsRaw = interaction.fields.getTextInputValue('mentions') || '';
@@ -27,10 +29,16 @@ export default {
 
     const channel = await interaction.guild.channels.fetch(channelId).catch(() => null);
     if (!channel?.isTextBased?.()) {
-      return interaction.reply({
+      return interaction.editReply({
         content: 'Channel not found.',
-        flags: MessageFlags.Ephemeral,
       });
+    }
+
+    const actor = channel.permissionsFor(interaction.member);
+    const bot = channel.permissionsFor(interaction.guild.members.me);
+    const send = channel.isThread?.() ? P.SendMessagesInThreads : P.SendMessages;
+    if (!actor?.has([P.ManageMessages, P.ViewChannel, send]) || !bot?.has([P.ViewChannel, send])) {
+      return interaction.editReply({ content: 'Missing permissions to post in that channel.' });
     }
 
     // Extra user IDs → prepend mentions
@@ -48,37 +56,34 @@ export default {
         url = `https://discord.com/channels/${interaction.guildId}/${url}`;
       }
       if (!/^https?:\/\//i.test(url)) {
-        return interaction.reply({
+        return interaction.editReply({
           content: 'Button needs a full https:// link **or** a channel ID (numbers only).',
-          flags: MessageFlags.Ephemeral,
         });
       }
       components.push(
         new ActionRowBuilder().addComponents(
           new ButtonBuilder()
-            .setLabel(btnLabel.slice(0, 80))
+            .setLabel(btnLabel.slice(0, 45))
             .setStyle(ButtonStyle.Link)
             .setURL(url),
         ),
       );
     } else if (btnLabel || btnTarget) {
-      return interaction.reply({
+      return interaction.editReply({
         content: 'For a button, fill **both** “Button text” and “Button link”.',
-        flags: MessageFlags.Ephemeral,
       });
     }
 
     const payload = {
       content: content.slice(0, 2000),
-      allowedMentions: { parse: ['users', 'roles', 'everyone'] },
+      allowedMentions: { parse: actor.has(P.MentionEveryone) ? ['users', 'roles', 'everyone'] : ['users'] },
     };
     if (components.length) payload.components = components;
 
     const sent = await channel.send(payload);
 
-    return interaction.reply({
+    return interaction.editReply({
       content: `✅ Posted in ${channel}\n${sent.url}`,
-      flags: MessageFlags.Ephemeral,
     });
   },
 };

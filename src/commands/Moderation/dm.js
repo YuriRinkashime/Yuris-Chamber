@@ -1,5 +1,5 @@
 import {
-  SlashCommandBuilder,
+  SlashCommandBuilder, InteractionContextType,
   PermissionFlagsBits,
   MessageFlags,
 } from 'discord.js';
@@ -27,7 +27,7 @@ export default {
         .setMaxLength(2000),
     )
     .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
-    .setDMPermission(false),
+    .setContexts(InteractionContextType.Guild),
 
   category: 'moderation',
 

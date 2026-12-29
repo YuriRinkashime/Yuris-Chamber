@@ -3,7 +3,7 @@
 import { PermissionFlagsBits } from 'discord.js';
 import { logger } from './logger.js';
 import { replyUserError, ErrorTypes } from './errorHandler.js';
-import { isBotOwner, getBotMessage } from '../config/bot.js';
+import { isOwner, getBotMessage } from '../config/bot.js';
 
 /**
  * Read default_member_permissions from a SlashCommandBuilder (or its JSON).
@@ -149,7 +149,7 @@ export async function checkModerationPermissions(
  * @returns {Promise<boolean>} true when the member may proceed
  */
 export async function enforceDefaultCommandPermissions(interaction, command, context = {}) {
-  if (isBotOwner(interaction.user?.id)) {
+  if (isOwner(interaction.user?.id)) {
     return true;
   }
 

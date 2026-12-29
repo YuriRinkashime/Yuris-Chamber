@@ -4,9 +4,9 @@ import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlag
 import { logger } from '../utils/logger.js';
 import { YurisChamberError, ErrorTypes } from '../utils/errorHandler.js';
 import { getColor, botConfig } from '../config/bot.js';
-import { getEndedGiveaways, markGiveawayEnded } from '../utils/database.js';
+import { getEndedGiveaways, unwrapReplitData } from '../utils/database.js';
 import { checkRateLimit, getRateLimitStatus } from '../utils/rateLimiter.js';
-import { logEvent, EVENT_TYPES } from './loggingService.js';
+import { randomUUID } from 'node:crypto';
 
 const GIVEAWAY_CONFIG = botConfig.giveaways || {};
 const GIVEAWAY_INTERACTION_COOLDOWN = 1000;
@@ -270,190 +270,98 @@ export async function recordUserInteraction(userId, giveawayId) {
 }
 
 export async function endGiveaway(client, giveaway, guildId, endedBy) {
+  if (!guildId || !giveaway?.messageId) throw new Error('Missing guild or giveaway message');
+  const key = 'guild:' + guildId + ':giveaways';
+  const record = await closeGiveaway(client, key, giveaway.messageId, false, endedBy);
+  if (!record) return null;
+  return { giveaway: record, winners: record.winnerIds, participantCount: record.participantCount };
+}
+
+// Both storage shapes use the same conditional claim. Old guild records are
+// updated inside the enclosing document so concurrent changes survive.
+function updateRecord(client, key, messageId, transform) {
+  if (!messageId) return client.db.updateAtomic(key, transform);
+  return client.db.updateAtomic(key, raw => {
+    const records = unwrapReplitData(raw);
+    const entry = Object.entries(records ?? {}).find(([, g]) => g.messageId === messageId);
+    if (!entry) return;
+    const next = transform(entry[1]);
+    if (!next) return;
+    records[entry[0]] = next;
+    return records;
+  }).then(records => Object.values(records ?? {}).find(g => g.messageId === messageId));
+}
+
+export function endSimpleGiveaway(client, giveawayId, scheduled = false) {
+  const key = giveawayId.startsWith('giveaway:') ? giveawayId : 'giveaway:' + giveawayId;
+  return closeGiveaway(client, key, null, scheduled);
+}
+
+async function closeGiveaway(client, key, messageId, scheduled, endedBy = null) {
+  const claim = randomUUID();
+  const update = transform => updateRecord(client, key, messageId, transform);
+  const record = await update(g => {
+    if (!g || g.paused || g.claimUntil > Date.now()) return;
+    if ((g.ended || g.isEnded) && !g.deliveryPending) return;
+    if (scheduled && !g.deliveryPending && (g.endsAt ?? g.endTime) > Date.now()) return;
+    const entrants = [...new Set([...(g.entrants ?? []), ...(g.participants ?? [])])];
+    return {
+      ...g, ended: true, isEnded: true, endedBy: g.endedBy ?? endedBy, endedAt: g.endedAt ?? new Date().toISOString(),
+      winnerIds: g.deliveryPending && Array.isArray(g.winnerIds)
+        ? g.winnerIds : selectWinners(entrants, g.winnerCount ?? g.winners ?? 1),
+      participantCount: entrants.length, deliveryPending: true,
+      claim, claimUntil: Date.now() + 5 * 60_000,
+    };
+  });
+  if (!record) return null;
+
+  try {
+    const channel = await client.channels.fetch(record.channelId);
+    const winners = record.winnerIds;
+    const mentions = winners.map(id => '<@' + id + '>').join(', ');
+    const embed = new EmbedBuilder().setColor(0x5ddea0).setTitle('🎉 Giveaway ended')
+      .setDescription('**Prize:** ' + record.prize + '\n**Winners:** ' + (mentions || 'No valid entries') +
+        '\n**Entries:** ' + record.participantCount);
     try {
-        if (!giveaway) {
-            throw new YurisChamberError(
-                'Giveaway object is null or undefined',
-                ErrorTypes.VALIDATION,
-                'Cannot end a non-existent giveaway.',
-                { giveaway }
-            );
-        }
-
-        if (giveaway.ended === true || giveaway.isEnded === true) {
-            throw new YurisChamberError(
-                `Giveaway ${giveaway.messageId} is already ended`,
-                ErrorTypes.VALIDATION,
-                'This giveaway has already ended.',
-                { giveawayId: giveaway.messageId, status: 'already_ended' }
-            );
-        }
-
-        const participants = giveaway.participants || [];
-        const winners = selectWinners(participants, giveaway.winnerCount || 1);
-
-        const updatedGiveaway = {
-            ...giveaway,
-            ended: true,
-            isEnded: true,
-            winnerIds: winners,
-            endedAt: new Date().toISOString(),
-            endedBy: endedBy,
-            participantCount: participants.length
-        };
-
-        logger.info(`Ending giveaway ${giveaway.messageId}: selected ${winners.length} winners from ${participants.length} entries`);
-
-        return {
-            giveaway: updatedGiveaway,
-            winners: winners,
-            participantCount: participants.length
-        };
+      const message = await channel.messages.fetch(record.messageId);
+      await message.edit({ embeds: [embed], components: [] });
     } catch (error) {
-        if (error instanceof YurisChamberError) {
-            logger.debug(`Giveaway end validation error: ${error.message}`, error.context || {});
-            throw error;
-        }
-        logger.error('Error ending giveaway:', error);
-        throw new YurisChamberError(
-            'Failed to end giveaway',
-            ErrorTypes.UNKNOWN,
-            'An error occurred while ending the giveaway.',
-            { error: error.message, giveawayId: giveaway?.messageId }
-        );
+      if (error.code !== 10008) throw error;
     }
+    const sent = await channel.send({
+      content: mentions ? '🎉 Congratulations ' + mentions + '! You won **' + record.prize + '**!'
+        : 'Giveaway **' + record.prize + '** ended with no valid entries.',
+      allowedMentions: { users: winners },
+      nonce: record.messageId, enforceNonce: true,
+    });
+    return await update(current => current?.claim === claim ? {
+      ...current, winnerMessageId: sent.id, deliveryPending: false, claim: null, claimUntil: 0,
+    } : undefined);
+  } catch (error) {
+    await update(current => current?.claim === claim ?
+      { ...current, claim: null, claimUntil: 0 } : undefined);
+    throw error;
+  }
 }
 
 export async function checkGiveaways(client) {
-  try {
-    if (!client.db) {
-      logger.warn('Database not available for giveaway check');
-      return;
-    }
-
-    // Mongo simple giveaways (from /giveaway modal)
+  const keys = await client.db.list('giveaway:');
+  for (const key of keys) {
+    if (key.split(':').length !== 2) continue;
     try {
-      const { endSimpleGiveaway } = await import('../commands/Fun/giveaway.js');
-      const keys = (await client.db.list('giveaway:').catch(() => [])) || [];
-      for (const key of keys) {
-        if (!key.startsWith('giveaway:')) continue;
-        // skip rate-limit helper keys giveaway:userId:id
-        const parts = key.split(':');
-        if (parts.length !== 2) continue;
-        const g = await client.db.get(key, null);
-        if (!g || g.ended || g.isEnded) continue;
-        if (g.endsAt && Date.now() >= g.endsAt) {
-          const id = g.id || parts[1];
-          await endSimpleGiveaway(client, id).catch((e) =>
-            logger.warn('endSimpleGiveaway', e.message),
-          );
-        }
+      const g = await client.db.get(key);
+      if (g?.deliveryPending || (g && !g.ended && !g.isEnded && g.endsAt <= Date.now())) {
+        await endSimpleGiveaway(client, key, true);
       }
-    } catch (e) {
-      logger.warn('simple giveaway scan:', e.message);
+    } catch (error) {
+      logger.warn('Giveaway close pending', { code: error.code });
     }
-
-    const endedGiveaways = await getEndedGiveaways(client);
-    
-    if (endedGiveaways.length === 0) {
-      return;
+  }
+  for (const row of await getEndedGiveaways(client)) {
+    try {
+      await closeGiveaway(client, 'guild:' + row.guild_id + ':giveaways', row.message_id, true);
+    } catch (error) {
+      logger.warn('Guild giveaway close pending', { code: error.code });
     }
-
-    logger.info(`Processing ${endedGiveaways.length} ended giveaways`);
-
-    for (const giveawayRecord of endedGiveaways) {
-      try {
-        const { id: giveawayId, guild_id: guildId, message_id: messageId, data: giveawayData } = giveawayRecord;
-        const giveaway = typeof giveawayData === 'string' ? JSON.parse(giveawayData) : giveawayData;
-
-        const guild = client.guilds.cache.get(guildId);
-        if (!guild) {
-          logger.debug(`Guild ${guildId} not found, skipping giveaway ${messageId}`);
-          continue;
-        }
-
-        const channel = await guild.channels.fetch(giveaway.channelId).catch(() => null);
-        if (!channel) {
-          logger.debug(`Channel ${giveaway.channelId} not found for giveaway ${messageId}`);
-          continue;
-        }
-
-        const message = await channel.messages.fetch(messageId).catch(() => null);
-        if (!message) {
-          logger.debug(`Message ${messageId} not found for giveaway in channel ${giveaway.channelId}`);
-          continue;
-        }
-
-        const participants = giveaway.participants || [];
-        const winners = selectWinners(participants, giveaway.winnerCount || 1);
-
-        const winnerMentions = winners.length > 0
-          ? winners.map(id => `<@${id}>`).join(', ')
-          : 'No valid entries!';
-
-        const endedEmbed = createGiveawayEmbed(giveaway, 'ended', winners);
-
-        await message.edit({
-          embeds: [endedEmbed],
-          components: [createGiveawayButtons(true)]
-        });
-
-        giveaway.ended = true;
-        giveaway.isEnded = true;
-        giveaway.winnerIds = winners;
-        giveaway.endedAt = new Date().toISOString();
-
-        const markedSuccess = await markGiveawayEnded(client, giveawayId, giveaway);
-        if (!markedSuccess) {
-          logger.warn(`Failed to mark giveaway ${messageId} as ended in database`);
-        }
-
-        if (winners.length > 0) {
-          const winnerAnnouncement = `🎉 Congratulations ${winnerMentions}! You won the **${giveaway.prize || 'giveaway'}**! Please contact <@${giveaway.hostId}> to claim your prize.`;
-          const winnerPingMsg = await channel.send({ content: winnerAnnouncement });
-          giveaway.winnerPingMessageId = winnerPingMsg.id;
-          await markGiveawayEnded(client, giveawayId, giveaway);
-
-          try {
-            await logEvent({
-              client,
-              guildId,
-              eventType: EVENT_TYPES.GIVEAWAY_WINNER,
-              data: {
-                description: `Giveaway ended with ${winners.length} winner(s)`,
-                channelId: channel.id,
-                fields: [
-                  {
-                    name: '🎁 Prize',
-                    value: giveaway.prize || 'Mystery Prize!',
-                    inline: true
-                  },
-                  {
-                    name: '🏆 Winners',
-                    value: winners.map(id => `<@${id}>`).join(', '),
-                    inline: false
-                  },
-                  {
-                    name: '👥 Entries',
-                    value: participants.length.toString(),
-                    inline: true
-                  }
-                ]
-              }
-            });
-          } catch (error) {
-            logger.debug('Error logging giveaway winner:', error);
-          }
-        } else {
-          await channel.send({ content: `The giveaway for **${giveaway.prize}** has ended with no valid entries.` });
-        }
-
-        logger.info(`Ended giveaway ${messageId} in guild ${guildId}`);
-      } catch (error) {
-        logger.error(`Error processing giveaway:`, error);
-      }
-    }
-  } catch (error) {
-    logger.error('Error checking giveaways:', error);
   }
 }

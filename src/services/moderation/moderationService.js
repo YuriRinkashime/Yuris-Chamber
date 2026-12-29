@@ -148,28 +148,25 @@ export class ModerationService {
         );
       }
 
-      let targetMember = null;
-      try {
-        targetMember = await guild.members.fetch(user.id).catch(() => null);
-      } catch (err) {
-        logger.debug('Target not in guild, proceeding with ban');
-      }
+      const targetMember = await guild.members.fetch(user.id).catch(error => {
+        if (error.code === 10007) return null;
+        throw error;
+      });
 
       if (targetMember) {
         this.assertModerationHierarchy(moderator, targetMember, 'ban');
       } else {
 
         const isOwner = guild.ownerId === moderator.id;
-        const hasHighPerms = moderator.permissions.has([
-            PermissionFlagsBits.ManageGuild,
-            PermissionFlagsBits.Administrator
-        ]);
+        const hasHighPerms = moderator.permissions.has(PermissionFlagsBits.Administrator) ||
+          (moderator.permissions.has(PermissionFlagsBits.ManageGuild) &&
+           moderator.permissions.has(PermissionFlagsBits.BanMembers));
 
         if (!isOwner && !hasHighPerms) {
             throw new YurisChamberError(
                 'You do not have sufficient permissions to ban users who are not in the server.',
                 ErrorTypes.PERMISSION,
-                'You need "Manage Server" or "Administrator" permissions to ban users not currently in the guild.'
+                'You need "Ban Members" and "Manage Server", or "Administrator" permissions to ban users not currently in the guild.'
             );
         }
       }
