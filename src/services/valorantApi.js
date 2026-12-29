@@ -8,6 +8,80 @@ const PNG_SIGNATURE = Buffer.from('89504e470d0a1a0a', 'hex');
 
 export class ValorantError extends Error {}
 
+function readTeamValue(teams, key) {
+  if (!teams || typeof teams !== 'object' || !key) return undefined;
+  if (key in teams) return teams[key];
+  const lower = key.toLowerCase();
+  for (const [k, v] of Object.entries(teams)) {
+    if (k.toLowerCase() === lower) return v;
+  }
+  return undefined;
+}
+
+export function summarizeStoredMatches(matches) {
+  const summary = {
+    wins: 0,
+    losses: 0,
+    draws: 0,
+    kills: 0,
+    deaths: 0,
+    assists: 0,
+    results: [],
+    entries: [],
+    error: null,
+  };
+  if (!Array.isArray(matches) || matches.length === 0) return summary;
+
+  for (const match of matches.slice(0, 5)) {
+    const stats = match?.stats;
+    if (!stats || typeof stats !== 'object') continue;
+
+    const teamKey = typeof stats.team === 'string' ? stats.team.toLowerCase() : null;
+    const teams = match?.teams;
+    let outcome = '–';
+    if (teamKey && teams && typeof teams === 'object') {
+      const myTeam = readTeamValue(teams, teamKey);
+      const otherKey = teamKey === 'red' ? 'blue' : teamKey === 'blue' ? 'red' : null;
+      const oppTeam = otherKey ? readTeamValue(teams, otherKey) : undefined;
+      if (typeof myTeam === 'number' && typeof oppTeam === 'number') {
+        if (myTeam > oppTeam) {
+          outcome = 'W';
+          summary.wins++;
+        } else if (myTeam < oppTeam) {
+          outcome = 'L';
+          summary.losses++;
+        } else {
+          summary.draws++;
+        }
+      } else if (myTeam && typeof myTeam === 'object') {
+        if (myTeam.has_won === true) {
+          outcome = 'W';
+          summary.wins++;
+        } else if (myTeam.has_won === false && (myTeam.rounds_won == null || myTeam.rounds_won !== myTeam.rounds_lost)) {
+          outcome = 'L';
+          summary.losses++;
+        } else {
+          summary.draws++;
+        }
+      }
+    }
+
+    const kills = Number.isFinite(Number(stats.kills)) ? Number(stats.kills) : 0;
+    const deaths = Number.isFinite(Number(stats.deaths)) ? Number(stats.deaths) : 0;
+    const assists = Number.isFinite(Number(stats.assists)) ? Number(stats.assists) : 0;
+    const map = (typeof match?.meta?.map === 'string' ? match.meta.map : match?.meta?.map?.name) || 'Unknown';
+    const agent = (typeof stats.character === 'string' ? stats.character : stats.character?.name) || 'Unknown';
+
+    summary.results.push(outcome);
+    summary.kills += kills;
+    summary.deaths += deaths;
+    summary.assists += assists;
+    summary.entries.push({ outcome, map, agent, kills, deaths, assists });
+  }
+
+  return summary;
+}
+
 async function readBody(response, png, matches) {
   if (Number(response.headers.get('content-length')) > MAX_BYTES) {
     throw new ValorantError('The VALORANT response was too large.');
@@ -71,7 +145,7 @@ export function createValorantApi({ key, region = 'ap', fetchImpl = globalThis.f
       if (!response.ok) throw new ValorantError(response.status >= 500
         ? 'VALORANT service temporarily unavailable. Try again later.'
         : 'VALORANT request rejected. Check the input or ask an admin to check the API key.');
-      return await readBody(response, png, path.startsWith('v3/by-puuid/matches/'));
+      return await readBody(response, png, path.startsWith('v1/by-puuid/stored-matches/'));
     } catch (error) {
       controller.abort();
       if (error instanceof ValorantError) throw error;
@@ -103,7 +177,7 @@ export function createValorantApi({ key, region = 'ap', fetchImpl = globalThis.f
     mmr: ({ name, tag, region: affinity = region, platform = 'pc' }, fresh = false) =>
       request(`v3/mmr/${encode(affinity)}/${encode(platform)}/${encode(name)}/${encode(tag)}`, 10, { fresh }),
     matches: ({ puuid, region: affinity = region }) =>
-      request(`v3/by-puuid/matches/${encode(affinity)}/${encode(puuid)}?size=5`, 3),
+      request(`v1/by-puuid/stored-matches/${encode(affinity)}/${encode(puuid)}?size=5`, 3),
     preview: code => request(`v1/crosshair/generate?id=${encode(code)}`, 10, { png: true }),
   };
 }

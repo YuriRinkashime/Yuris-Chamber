@@ -13,7 +13,8 @@ export async function checkServer({ guild, client }, config) {
   const roles = guild.roles.cache;
   const channels = guild.channels.cache;
   const lobby = await client.db.get(getJoinToCreateConfigKey(guild.id));
-  const lines = ['**BANORANT PH · Server audit**'];
+  const guildName = String(guild?.name || 'Server').trim() || 'Server';
+  const lines = [`**${guildName} · Server audit**`];
   function check(label, errors, unset = false) {
     const status = unset ? 'WARN' : errors.length ? 'FAIL' : 'PASS';
     const detail = unset ? 'not configured' : errors.join(', ');
@@ -55,7 +56,7 @@ export async function checkServer({ guild, client }, config) {
     ['ViewChannel', 'ManageChannels', 'ManageRoles', 'Connect', 'Speak', 'SendMessages']);
   destination('/levelchannel', config.leveling?.levelUpChannel);
   if (!config.logging?.enabled) lines.push('**WARN** · Logging is disabled');
-  for (const type of ['audit', 'applications', 'reports']) {
+  for (const type of ['audit', 'reports']) {
     destination(`Logging · ${type}`, resolveLogChannel(config, type));
   }
 
@@ -95,7 +96,7 @@ export function createMissing(guild, mask) {
     const created = [], failed = [];
     for (const name of names) {
       if (mask[recommended.indexOf(name)] !== '1') continue;
-      const options = { name, type: ChannelType.GuildText, reason: 'Confirmed BANORANT PH scaffold' };
+      const options = { name, type: ChannelType.GuildText, reason: `Confirmed ${guild?.name || 'server'} scaffold` };
       if (name === 'mod-logs') {
         options.permissionOverwrites = [
           { id: guild.roles.everyone.id, deny: [P.ViewChannel] },

@@ -187,9 +187,11 @@ test('Deleted files, stale references and forbidden lockfile packages are absent
       assert.ok(files.includes(target), file + ' -> ' + target);
     }
   }
+  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url)));
   const lock = JSON.parse(await readFile(new URL('../package-lock.json', import.meta.url)));
   assert.equal(lock.name, 'yuris-chamber');
-  assert.equal(lock.version, '4.0.0');
+  assert.equal(lock.version, pkg.version);
+  assert.equal(lock.packages[''].version, pkg.version);
   assert.match(lock.packages['node_modules/mongodb'].version, /^7\./);
   for (const name of Object.keys(lock.packages)) {
     assert.doesNotMatch(name, /node_modules\/(pg|riffy|express|axios)$/);

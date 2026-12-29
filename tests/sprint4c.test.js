@@ -678,7 +678,7 @@ test('Sprint 4C | interactions.js + interactionCreate.js route Music, LFG, Help,
     key: 'mock',
     fetchImpl: async (url) => {
       if (url.includes('/account/')) return Response.json({ data: { name: 'Yuri', tag: 'PH', puuid: 'puuid-1', account_level: 88 } });
-      if (url.includes('/matches/')) return Response.json({ data: [] });
+      if (url.includes('/stored-matches/')) return Response.json({ data: [] });
       return Response.json({ data: { current: { tier: { name: 'Ascendant 1' }, rr: 64 }, peak: { tier: { name: 'Immortal 1' } } } });
     },
   });
