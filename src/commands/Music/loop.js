@@ -1,5 +1,5 @@
 import { InteractionContextType, SlashCommandBuilder } from 'discord.js';
-import { checkMusicCommandAccess } from '../../music/helpers.js';
+import { prepareMusicCommand, checkMusicCommandAccess } from '../../music/helpers.js';
 
 export default {
   slashOnly: true,
@@ -18,7 +18,7 @@ export default {
       )),
 
   async execute(interaction) {
-    await interaction.deferReply();
+    if (!await prepareMusicCommand(interaction)) return;
 
     const check = await checkMusicCommandAccess(interaction, {
       action: 'loop',

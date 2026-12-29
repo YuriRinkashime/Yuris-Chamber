@@ -189,7 +189,7 @@ export function buildNowPlayingEmbed(player, guildConfig = null) {
   const info = track.info || {};
   const safeTitle = String(info.title || 'Unknown Track').slice(0, 180);
   const safeAuthor = String(info.author || 'Unknown Artist').slice(0, 100);
-  const titleLine = info.uri && /^https?:\/\//i.test(info.uri)
+  const titleLine = info.uri?.length <= 2048 && /^https?:\/\//i.test(info.uri)
     ? `**[${safeTitle}](${info.uri})**`
     : `**${safeTitle}**`;
 
@@ -199,12 +199,12 @@ export function buildNowPlayingEmbed(player, guildConfig = null) {
     .setTitle(paused ? 'Now Playing (Paused)' : 'Now Playing')
     .setDescription(`${titleLine}\nby ${safeAuthor}\n\n${progress}`)
     .addFields(
-      { name: 'Requested by', value: formatRequester(track.requester), inline: true },
+      { name: 'Requested by', value: String(formatRequester(track.requester)).slice(0, 1024), inline: true },
       { name: 'Up Next', value: `${queueLength} track${queueLength === 1 ? '' : 's'}`, inline: true },
       { name: 'Mode', value: badges.join(' · '), inline: false },
     );
 
-  if (info.artworkUrl && /^https?:\/\//i.test(info.artworkUrl)) {
+  if (info.artworkUrl?.length <= 2048 && /^https?:\/\//i.test(info.artworkUrl) && URL.canParse(info.artworkUrl)) {
     embed.setThumbnail(info.artworkUrl);
   }
 
@@ -222,6 +222,7 @@ export function buildControlPanelPayload(player, guildConfig = null, { disabled 
 export class ControlPanelTracker {
   constructor() {
     this.panels = new Map();
+    this.pending = new Map();
   }
 
   get(guildId) {
@@ -233,6 +234,7 @@ export class ControlPanelTracker {
   }
 
   delete(guildId) {
+    this.pending.delete(guildId);
     this.panels.delete(guildId);
   }
 
@@ -247,6 +249,7 @@ export class ControlPanelTracker {
   }
 
   async retirePanel(client, guildId, { disableOnly = false } = {}) {
+    this.pending.delete(guildId);
     const existing = this.panels.get(guildId);
     if (!existing) return;
     this.panels.delete(guildId);
@@ -272,21 +275,29 @@ export class ControlPanelTracker {
 
   async sendOrReplace(client, player, guildConfig = null) {
     if (!player?.guildId || !player?.textChannelId) return null;
-    await this.retirePanel(client, player.guildId);
+    const { guildId, textChannelId } = player;
+    const retiring = this.retirePanel(client, guildId);
+    const token = Symbol();
+    this.pending.set(guildId, token);
+    try {
+      await retiring;
+      const channel = await this.resolveChannel(client, textChannelId);
+      if (!channel?.send || this.pending.get(guildId) !== token) return null;
 
-    const channel = await this.resolveChannel(client, player.textChannelId);
-    if (!channel || typeof channel.send !== 'function') return null;
-
-    const payload = buildControlPanelPayload(player, guildConfig);
-    const message = await channel.send(payload).catch((error) => {
-      logger.debug(`Failed to send music control panel in guild ${player.guildId}: ${error?.message}`);
-      return null;
-    });
-
-    if (message?.id) {
-      this.set(player.guildId, player.textChannelId, message.id);
+      const payload = buildControlPanelPayload(player, guildConfig);
+      const message = await channel.send(payload).catch((error) => {
+        logger.debug(`Failed to send music control panel in guild ${guildId}: ${error?.message}`);
+        return null;
+      });
+      if (this.pending.get(guildId) !== token) {
+        await message?.delete?.().catch(() => message.edit({ components: [] }).catch(() => {}));
+        return null;
+      }
+      if (message?.id) this.set(guildId, textChannelId, message.id);
+      return message;
+    } finally {
+      if (this.pending.get(guildId) === token) this.pending.delete(guildId);
     }
-    return message;
   }
 
   async refresh(client, player, guildConfig = null) {
@@ -296,6 +307,7 @@ export class ControlPanelTracker {
 
     const channel = await this.resolveChannel(client, existing.channelId);
     const message = await channel?.messages?.fetch?.(existing.messageId).catch(() => null);
+    if (this.panels.get(player.guildId) !== existing) return false;
     if (!message || typeof message.edit !== 'function') {
       this.panels.delete(player.guildId);
       return false;
@@ -312,7 +324,7 @@ export async function updateVoiceChannelStatus(client, voiceChannelId, statusTex
   const clean = String(statusText || '').trim().slice(0, 120);
   try {
     await client.rest.put(`/channels/${voiceChannelId}/voice-status`, {
-      body: { status: clean },
+      body: { status: clean || null },
     });
     return true;
   } catch (error) {
@@ -328,7 +340,8 @@ export async function clearVoiceChannelStatus(client, voiceChannelId) {
 export function buildQueueEmbed(player, requestedPage = 1, pageSize = 10) {
   const current = player?.queue?.current ?? null;
   const tracks = Array.isArray(player?.queue?.tracks) ? player.queue.tracks : [];
-  const totalPages = Math.max(1, Math.ceil(tracks.length / pageSize));
+  pageSize = Math.max(1, Math.min(10, Math.floor(Number(pageSize) || 10)));
+  const totalPages = Math.min(100, Math.max(1, Math.ceil(tracks.length / pageSize)));
   const page = Math.min(totalPages, Math.max(1, Math.floor(Number(requestedPage) || 1)));
   const start = (page - 1) * pageSize;
   const slice = tracks.slice(start, start + pageSize);

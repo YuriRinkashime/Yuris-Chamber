@@ -1,6 +1,6 @@
-import { EmbedBuilder, InteractionContextType, MessageFlags, SlashCommandBuilder } from 'discord.js';
+import { EmbedBuilder, InteractionContextType, SlashCommandBuilder } from 'discord.js';
 import { getColor } from '../../config/bot.js';
-import { checkMusicCommandAccess } from '../../music/helpers.js';
+import { prepareMusicCommand, checkMusicCommandAccess } from '../../music/helpers.js';
 import {
   MAX_PLAYLISTS_PER_USER,
   MAX_TRACKS_PER_PLAYLIST,
@@ -45,10 +45,10 @@ export default {
         .setMaxLength(50))),
 
   async execute(interaction) {
+    if (!await prepareMusicCommand(interaction)) return;
     const sub = interaction.options.getSubcommand(true);
 
     if (sub === 'list') {
-      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const playlists = await getUserPlaylists(interaction.client.db, interaction.user.id);
       const entries = Object.values(playlists);
       if (entries.length === 0) {
@@ -70,7 +70,6 @@ export default {
     }
 
     if (sub === 'delete') {
-      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const name = interaction.options.getString('name', true).trim();
       const deleted = await deleteUserPlaylist(interaction.client.db, interaction.user.id, name);
       if (!deleted) {
@@ -80,7 +79,6 @@ export default {
     }
 
     if (sub === 'save') {
-      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const name = interaction.options.getString('name', true).trim();
       const player = interaction.client.music?.getPlayer?.(interaction.guildId) ?? null;
       const tracks = [
@@ -111,7 +109,6 @@ export default {
     }
 
     if (sub === 'load') {
-      await interaction.deferReply();
       const name = interaction.options.getString('name', true).trim();
 
       const check = await checkMusicCommandAccess(interaction, {
@@ -138,7 +135,10 @@ export default {
       });
 
       const resolved = [];
-      for (const item of saved.tracks) {
+      // Leave time for an in-flight two-source search and the final Discord edit.
+      const deadline = (interaction.createdTimestamp ?? Date.now()) + 14 * 60 * 1000;
+      for (const item of saved.tracks.slice(0, MAX_TRACKS_PER_PLAYLIST)) {
+        if (Date.now() >= deadline || music.getPlayer(interaction.guildId) !== player) break;
         const query = item.uri || `${item.author} ${item.title}`.trim();
         const search = await music.searchWithFallback(player, query, interaction.user);
         if (search?.tracks?.length) {
@@ -147,24 +147,19 @@ export default {
       }
 
       if (resolved.length === 0) {
+        if (!player.queue.current && !guildMusicConfig?.stay247?.enabled) music.scheduleIdleDisconnect(player.guildId);
         return interaction.editReply({
           content: `Could not resolve any tracks from playlist **${saved.name}**.`,
         });
       }
 
-      const wasIdle = !player.playing && !player.paused && !player.queue.current;
-      await player.queue.add(resolved);
-      if (wasIdle) {
-        await player.play();
-      } else {
-        await music.panels.refresh(interaction.client, player, guildMusicConfig);
-      }
+      await music.enqueue(player, resolved, guildMusicConfig);
 
       return interaction.editReply({
         content: `Loaded **${resolved.length}/${saved.tracks.length}** tracks from playlist **${saved.name}**.`,
       });
     }
 
-    return interaction.reply({ content: 'Unknown playlist action.', flags: MessageFlags.Ephemeral });
+    return interaction.editReply({ content: 'Unknown playlist action.' });
   },
 };

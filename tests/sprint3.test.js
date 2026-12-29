@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   Client,
+  Events,
   GatewayIntentBits,
   InteractionContextType,
   MessageFlags,
@@ -29,6 +30,12 @@ after(() => {
   assert.equal(mongoMock.mock.callCount(), 0);
 });
 
+import { logger } from '../src/utils/logger.js';
+import interactionCreate from '../src/events/interactionCreate.js';
+import voiceStateUpdate from '../src/events/voiceStateUpdate.js';
+import loadEvents from '../src/handlers/loaders/events.js';
+import { createInitialHelpMenu } from '../src/commands/Core/help.js';
+import { createAllCommandsMenu, helpCategorySelectMenu } from '../src/handlers/help/helpSelectMenus.js';
 import YurisChamber from '../src/app.js';
 import { COMMAND_CATEGORY_WHITELIST, loadCommands } from '../src/handlers/loaders/commandLoader.js';
 import loadInteractions from '../src/handlers/loaders/interactions.js';
@@ -146,6 +153,9 @@ function createFakeLavalinkManager() {
   manager.nodeManager.reconnectAll = mock.fn(async () => manager.nodeManager.nodes.size);
 
   manager.init = mock.fn(async () => {
+    if (manager.useable && !manager.nodeManager.nodes.size) {
+      manager.nodeManager.nodes.set('fake', { id: 'fake', connected: true, sessionId: 'session', info: {} });
+    }
     manager.initiated = true;
     return manager;
   });
@@ -260,6 +270,7 @@ test('LAVALINK_NODES JSON parsing, single-node fallback, DAVE v4.2+ check, multi
   const fakeLavalink = createFakeLavalinkManager();
   const node1 = {
     id: 'primary',
+    sessionId: 'main-session',
     options: { id: 'primary', host: 'p.test', port: 443, secure: true },
     connected: true,
     heartBeatPing: 32,
@@ -270,6 +281,7 @@ test('LAVALINK_NODES JSON parsing, single-node fallback, DAVE v4.2+ check, multi
   };
   const node2 = {
     id: 'backup',
+    sessionId: 'ready-session',
     options: { id: 'backup', host: 'b.test', port: 2333, secure: false },
     connected: true,
     heartBeatPing: 48,
@@ -852,6 +864,8 @@ test('Filter presets, lyricsService cleaning/timeout/size-limit, control panel l
   assert.equal(fakeRestClient.rest.put.mock.calls[0].arguments[0], '/channels/2/voice-status');
   assert.equal(await clearVoiceChannelStatus(fakeRestClient, '2'), true);
 
+  assert.equal(fakeRestClient.rest.put.mock.calls[1].arguments[1].body.status, null);
+
   // Silent failure on missing permission
   const failingRestClient = { rest: { put: mock.fn(async () => { throw new Error('Missing Permissions'); }) } };
   assert.equal(await updateVoiceChannelStatus(failingRestClient, '2', 'Playing: Test'), false);
@@ -919,4 +933,455 @@ test('Filter presets, lyricsService cleaning/timeout/size-limit, control panel l
   assert.equal(active.pause.mock.callCount(), 1);
 
   await musicMgr.shutdown();
+});
+
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+function makeInteraction(client, overrides = {}) {
+  const responses = [];
+  return {
+    client, guildId: 'guild', id: 'interaction', user: { id: 'listener' },
+    options: { data: [] }, responses,
+    isChatInputCommand: () => false, isAutocomplete: () => false, isButton: () => false,
+    async deferReply(payload) { responses.push(['defer', payload]); this.deferred = true; },
+    async deferUpdate() { responses.push(['update']); this.deferred = true; },
+    async editReply(payload) { responses.push(['edit', payload]); this.replied = true; },
+    async reply(payload) { responses.push(['reply', payload]); this.replied = true; },
+    async followUp(payload) { responses.push(['follow', payload]); },
+    async respond(choices) { responses.push(choices); this.responded = true; },
+    ...overrides,
+  };
+}
+
+test('interactionCreate dispatches /play autocomplete once on success, error, timeout and expired response', async () => {
+  const client = { music: { useable: true, getHealthyNodes: () => [{ search: offline }] } };
+  await loadCommands(client);
+  const run = async (searchWithFallback, overrides) => {
+    client.music.searchWithFallback = searchWithFallback;
+    const interaction = makeInteraction(client, {
+      commandName: 'play', isAutocomplete: () => true, options: { getFocused: () => 'demo' }, ...overrides,
+    });
+    await interactionCreate.execute(interaction, client);
+    return interaction.responses;
+  };
+  const results = { tracks: Array(30).fill({ info: { title: 'a'.repeat(500), author: 'b'.repeat(500) } }) };
+  const [choices] = await run(async () => results);
+  assert.equal(choices.length, 5);
+  assert.ok(choices.every(c => c.name.length <= 100 && c.value.length <= 100));
+  assert.deepEqual(await run(async () => { throw new Error('offline'); }), [[]]);
+  let resolve;
+  const late = new Promise(done => { resolve = done; });
+  const search = mock.fn(() => late);
+  const responses = await run(search, { createdTimestamp: Date.now() - 2250 });
+  assert.equal(search.mock.callCount(), 1);
+  resolve(results);
+  await flush();
+  assert.deepEqual(responses, [[]]);
+  const expired = mock.fn(async () => { throw new Error('expired'); });
+  await run(async () => results, { respond: expired });
+  assert.equal(expired.mock.callCount(), 1);
+});
+
+test('all 17 slash commands and nine actual panel IDs return one private response without Lavalink', async () => {
+  const client = { buttons: new Map(), selectMenus: new Map(), modals: new Map() };
+  await loadCommands(client);
+  await loadInteractions(client);
+  const commands = client.commands.filter(c => c.category === 'Music');
+  assert.equal(commands.size, 17);
+  const ids = buildControlPanelButtons(null).flatMap(row => row.toJSON().components.map(c => c.custom_id));
+  for (const music of [null, { configured: true, useable: false }]) {
+    client.music = music;
+    for (const name of [...commands.keys(), ...ids]) {
+      const button = ids.includes(name);
+      const interaction = makeInteraction(client, {
+        commandName: button ? undefined : name,
+        customId: button ? name + (name === MUSIC_BUTTON_IDS.QUEUE ? ':2' : '') : undefined,
+        isChatInputCommand: () => !button, isButton: () => button,
+      });
+      await interactionCreate.execute(interaction, client);
+      assert.equal(interaction.responses.length, 1, name);
+      const [method, payload] = interaction.responses[0];
+      assert.equal(method, 'reply');
+      assert.equal(payload.flags, MessageFlags.Ephemeral);
+      assert.match(payload.content, /not configured|offline/);
+    }
+  }
+
+  const player = { queue: { tracks: Array(12).fill({ info: {} }), current: { info: {} } }, voiceChannelId: 'voice' };
+  client.music = { configured: true, useable: true, getPlayer: () => player };
+  const queue = makeInteraction(client, { isButton: () => true, customId: MUSIC_BUTTON_IDS.QUEUE + ':2' });
+  await interactionCreate.execute(queue, client);
+  assert.equal(queue.responses[0][1].embeds[0].toJSON().footer.text, 'Page 2 of 2');
+  const button = makeInteraction(client, {
+    isButton: () => true, customId: MUSIC_BUTTON_IDS.TOGGLE, member: { voice: { channelId: 'voice' } },
+  });
+  client.db = { get: offline, set: offline };
+  await interactionCreate.execute(button, client);
+  assert.deepEqual(button.responses.map(([method]) => method), ['update', 'follow']);
+  assert.equal(button.responses[1][1].flags, MessageFlags.Ephemeral);
+});
+
+test('every Music command defers before storage or network and edits exactly once on error', async t => {
+  t.mock.method(logger, 'error', () => {});
+  const client = { cooldowns: new Map(), music: { configured: true, useable: true, getPlayer: () => null } };
+  const commands = await loadCommands(client);
+  for (const [name, cmd] of commands) {
+    if (cmd.category !== 'Music') continue;
+    const interaction = makeInteraction(client, {
+      commandName: name, isChatInputCommand: () => true,
+      options: {
+        data: [], getSubcommand: () => name === 'dj' ? 'view' : 'list',
+        getString: () => '', getBoolean: () => null,
+      },
+    });
+    client.db = { get: async () => { throw new Error('Storage unavailable'); }, set: offline };
+    await interactionCreate.execute(interaction, client);
+    assert.deepEqual(interaction.responses.map(([method]) => method), ['defer', 'edit'], name);
+    if (['dj', 'playlist', 'pause', 'resume'].includes(name)) {
+      assert.equal(interaction.responses[0][1].flags, MessageFlags.Ephemeral);
+    }
+  }
+});
+
+test('help shows Music and all 55 registered commands within Discord component and embed limits', async () => {
+  const client = {};
+  const commands = await loadCommands(client);
+  assert.equal(commands.size, 55);
+  client.application = { commands: { fetch: async () => [...commands.keys()].map(name => ({ name, id: '9'.repeat(20) })) } };
+  const menu = await createInitialHelpMenu(client);
+  const options = menu.components[1].toJSON().components[0].options;
+  assert.ok(options.length <= 25 && options.some(o => o.label === '🎵 Music' && o.value === 'Music'));
+  validateMusicComponents(menu.components);
+  const read = payload => {
+    validateMusicComponents(payload.components);
+    const embed = payload.embeds[0];
+    const fields = embed.toJSON().fields;
+    assert.ok(embed.length <= 6000 && fields.length <= 25 && fields.every(f => f.value.length <= 1024));
+    return fields.map(f => f.value).join('\n');
+  };
+  const category = makeInteraction(client, { values: ['Music'] });
+  await helpCategorySelectMenu.execute(category, client);
+  const music = read(category.responses[1][1]);
+  const all = [];
+  let page = 1;
+  while (true) {
+    const payload = await createAllCommandsMenu(page, client);
+    all.push(read(payload));
+    if (page++ === payload.totalPages) break;
+  }
+  assert.equal((await createAllCommandsMenu(999, client)).currentPage, all.length);
+  for (const [name, command] of commands) {
+    const mention = new RegExp('</' + name + '[ :]');
+    assert.match(all.join('\n'), mention);
+    if (command.category === 'Music') assert.match(music, mention);
+  }
+});
+
+async function voiceFixture() {
+  const guild = { id: 'guild', channels: { cache: new Map() }, voiceStates: { cache: new Map() } };
+  const client = { user: { id: 'bot' }, db: new MemoryStorage(), guilds: { cache: new Map([[guild.id, guild]]) } };
+  const channel = { id: 'voice', guild, client };
+  guild.channels.cache.set(channel.id, channel);
+  const ll = createFakeLavalinkManager();
+  ll.useable = true;
+  const music = client.music = new MusicManager(client, { nodes: [{}], lavalinkFactory: () => ll });
+  await music.init();
+  const player = await music.getOrCreatePlayer({ guildId: guild.id, voiceChannelId: channel.id, textChannelId: 'text' });
+  player.playing = true;
+  player.queue.current = { info: { title: 'Demo' } };
+  const move = async (id, from, to) => {
+    const state = { id, guild, channelId: to, member: { user: { bot: id === 'bot' } } };
+    guild.voiceStates.cache.set(id, state);
+    await voiceStateUpdate.execute({ ...state, channelId: from }, state, client);
+  };
+  return { client, music, player, ll, move, channel };
+}
+
+test('voiceStateUpdate counts real listeners, cancels on rejoin and disconnects exactly three minutes after last leave', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { music, ll, move, player, channel } = await voiceFixture();
+  await move('first', null, 'voice');
+  await move('second', null, 'voice');
+  await move('first', 'voice', null);
+  assert.equal(music.idleTimers.size, 0);
+  await move('second', 'voice', 'other');
+  assert.equal(music.idleTimers.size, 1);
+  t.mock.timers.tick(100000);
+  await move('first', null, 'voice');
+  assert.equal(music.idleTimers.size, 0);
+  t.mock.timers.tick(180000);
+  assert.equal(player.destroy.mock.callCount(), 0);
+  await move('first', 'voice', null);
+  t.mock.timers.tick(90000);
+  ll.emit('trackStart', player, player.queue.current);
+  await flush();
+  t.mock.timers.tick(89999);
+  await flush();
+  assert.equal(player.destroy.mock.callCount(), 0);
+  t.mock.timers.tick(1);
+  await flush();
+  assert.equal(player.destroy.mock.callCount(), 1);
+  assert.equal(music.idleTimers.size, 0);
+
+  const other = { ...channel, id: 'other' };
+  assert.equal(evaluateMusicAccess({
+    userId: 'second', member: { voice: { channel: other } }, player,
+    action: '247', requireVoiceChannel: false,
+  }).code, 'DJ_REQUIRED');
+});
+
+test('24/7 suppresses empty-channel timeout, but a bot kick still retires the panel and player exactly once', async () => {
+  const { client, music, ll, move, player } = await voiceFixture();
+  await updateGuildMusicConfig(client.db, 'guild', { stay247: { enabled: true } });
+  await move('first', 'voice', null);
+  assert.equal(music.idleTimers.size, 0);
+  await disableStay247(client.db, 'guild');
+  await move('first', 'voice', null);
+  assert.equal(music.idleTimers.size, 1);
+  music.panels.set('guild', 'text', 'panel');
+  await move('bot', 'voice', null);
+  ll.emit('playerDisconnect', player, 'voice');
+  assert.equal(player.destroy.mock.callCount(), 1);
+  assert.deepEqual(player.destroy.mock.calls[0].arguments, ['Disconnected', false]);
+  assert.equal(music.getPlayer('guild'), null);
+  assert.equal(music.idleTimers.size, 0);
+  assert.equal(music.panels.panels.size, 0);
+});
+
+test('late panel send cannot resurrect a destroyed player or remove a replacement panel', async () => {
+  const { client, music, player } = await voiceFixture();
+  let finish;
+  client.channels = { cache: new Map([['text', { send: () => new Promise(resolve => { finish = resolve; }) }]]) };
+  const sending = music.panels.sendOrReplace(client, player);
+  await flush();
+  await player.destroy();
+  assert.equal(music.panels.pending.size, 0);
+  const stale = { id: 'late', delete: mock.fn(async () => {}) };
+  finish(stale);
+  await sending;
+  assert.equal(stale.delete.mock.callCount(), 1);
+  assert.equal(music.panels.get('guild'), null);
+  music.panels.set('guild', 'text', 'old');
+  const refreshing = music.panels.refresh(client, player);
+  music.panels.set('guild', 'text', 'new');
+  await refreshing;
+  assert.equal(music.panels.get('guild').messageId, 'new');
+});
+
+test('ready loader and app initialize once, both Lavalink event emitters handle errors and offline shutdown is safe', async t => {
+  t.mock.method(logger, 'error', () => {});
+  process.env.LAVALINK_HOST = 'offline.test';
+  process.env.LAVALINK_PASSWORD = 'offline';
+  const bot = new YurisChamber();
+  delete process.env.LAVALINK_HOST;
+  delete process.env.LAVALINK_PASSWORD;
+  const ll = createFakeLavalinkManager();
+  ll.nodeManager.disconnectAll = offline;
+  bot.music.lavalinkFactory = () => ll;
+  bot.user = { id: 'bot', username: 'Demo', setPresence: mock.fn() };
+  bot.db = new MemoryStorage();
+  await loadEvents(bot);
+  assert.equal(bot.listenerCount(Events.VoiceStateUpdate), 1);
+  bot.emit(Events.ClientReady, bot);
+  bot.emit(Events.ClientReady, bot);
+  await bot.music.init();
+  await flush();
+  assert.equal(ll.init.mock.callCount(), 1);
+  assert.equal(bot.user.setPresence.mock.callCount(), 1);
+  assert.doesNotThrow(() => ll.emit('error', new Error('manager failure')));
+  const node = { id: 'down', connected: false, reconnect: mock.fn() };
+  assert.doesNotThrow(() => ll.nodeManager.emit('error', node, new Error('refused')));
+  ll.nodeManager.emit('disconnect', node, { code: 1006 });
+  assert.equal(bot.music.reconnectTimers.size, 0);
+  ll.nodeManager.emit('destroy', node, 'NodeReconnectFail');
+  assert.equal(bot.music.reconnectTimers.size, 1);
+  await bot.music.shutdown();
+  assert.equal(bot.music.reconnectTimers.size, 0);
+  await bot.destroy();
+});
+
+test('real 2.11.3 manager migrates only to ready sessions, handles failed filter restore, clears EQ and cleans up on failed remote destroy', async () => {
+  const nodes = parseLavalinkNodes({ LAVALINK_NODES: JSON.stringify(['main', 'starting', 'ready'].map(id =>
+    ({ id, host: id + '.test', authorization: 'offline', secure: true }))) });
+  assert.equal(nodes[0].port, 443);
+  assert.throws(() => parseLavalinkNodes({ LAVALINK_NODES: JSON.stringify([{ ...nodes[0], retryAmount: 0 }]) }));
+  const music = new MusicManager({ user: { id: 'bot' } }, { nodes });
+  const ll = music.lavalink = music.createLavalinkInstance({ id: 'bot', username: 'Demo' });
+  music.attachListeners();
+  const [main, starting, ready] = ll.nodeManager.nodes.values();
+  for (const node of [main, starting, ready]) {
+    Object.defineProperty(node, 'connected', { value: true, writable: true });
+    node.info = { version: '4.2.1', sourceManagers: ['soundcloud'], filters: ['equalizer'], plugins: [] };
+    node.request = offline;
+  }
+  assert.ok(music.getNodeDiagnostics().every(node => node.daveReady));
+  assert.equal(music.useable, false);
+  main.sessionId = 'main-session';
+  assert.equal(music.useable, true);
+  const player = await music.getOrCreatePlayer({ guildId: 'guild', voiceChannelId: 'voice' });
+  player.voice = { token: 'token', sessionId: 'voice-session', endpoint: 'endpoint', channelId: 'voice' };
+  const changes = mock.method(player, 'changeNode');
+  main.connected = false;
+  ready.updatePlayer = mock.fn(async data => {
+    if (data.playerOptions.filters) throw new Error('filter failure');
+  });
+  ll.nodeManager.emit('disconnect', main, { code: 1006 });
+  await flush();
+  assert.equal(changes.mock.callCount(), 0);
+  ll.nodeManager.emit('raw', ready, { op: 'ready' });
+  ready.sessionId = 'backup-session';
+  await flush();
+  assert.equal(ll.options.autoMove, false);
+  assert.equal(changes.mock.callCount(), 1);
+  assert.equal(player.node, ready);
+  assert.equal(ready.updatePlayer.mock.callCount(), 2);
+  ready.updatePlayer = mock.fn(async () => {});
+  await applyFilterPreset(player, 'bassboost');
+  assert.ok(player.filterManager.equalizerBands.some(band => band.gain));
+  await applyFilterPreset(player, 'off');
+  assert.ok(player.filterManager.equalizerBands.every(band => band.gain === 0));
+
+  ready.request = mock.fn(async () => ({ loadType: 'empty', data: {} }));
+  await music.searchWithFallback(player, 'https://soundcloud.com/demo/track', {});
+  assert.equal(ready.request.mock.callCount(), 1);
+  music.scheduleIdleDisconnect('guild');
+  music.panels.set('guild', 'text', 'panel');
+  ready.destroyPlayer = async () => { throw new Error('remote unavailable'); };
+  await assert.rejects(player.destroy(), /remote unavailable/);
+  assert.equal(music.panels.panels.size, 0);
+  assert.equal(music.idleTimers.size, 0);
+  assert.equal(music.getPlayer('guild'), null);
+});
+
+test('search fallback covers empty and thrown loads, autoplay rejects matching IDs, URIs, recordings and late results', async () => {
+  const { music, player } = await voiceFixture();
+  const last = { encoded: 'same', info: { title: 'Demo', uri: 'same-uri', identifier: 'old', isrc: 'same-isrc' } };
+  const next = { info: { identifier: 'new' } };
+  player.setData('autoplay', true);
+  player.queue.current = null;
+  player.search = mock.fn(async ({ source }) => {
+    if (source === 'ytsearch') return { loadType: 'empty', tracks: [] };
+    if (source === 'ytmsearch') throw new Error('load failed');
+    return { loadType: 'search', tracks: [
+      last, { encoded: 'same', info: { identifier: 'a' } }, { info: { identifier: 'b', uri: 'same-uri' } },
+      { info: { identifier: 'c', isrc: 'same-isrc' } }, next,
+    ] };
+  });
+  assert.equal((await music.searchWithFallback(player, 'ytmsearch:demo')).fallbackUsed, 'scsearch');
+  await music.handleAutoplay(player, last);
+  assert.deepEqual(player.queue.tracks, [next]);
+  assert.deepEqual(player.search.mock.calls.map(c => c.arguments[0].source), ['ytmsearch', 'scsearch', 'ytsearch', 'scsearch']);
+  player.queue.tracks = [];
+  player.search = async () => {
+    player.setData('autoplay', false);
+    return { loadType: 'search', tracks: [next] };
+  };
+  await music.handleAutoplay(player, last);
+  assert.equal(player.queue.tracks.length, 0);
+  player.search = offline;
+  assert.equal((await music.searchWithFallback(player, 'query')).loadType, 'error');
+  assert.equal((await music.searchWithFallback(player, 'https://example.com')).loadType, 'error');
+});
+
+test('concurrent queue submissions start once, reject cross-channel playback and discard stale searches', async () => {
+  const { music, player } = await voiceFixture();
+  player.playing = false;
+  player.queue.current = null;
+  const results = await Promise.all([music.enqueue(player, 'first'), music.enqueue(player, 'next')]);
+  assert.deepEqual(results, [true, false]);
+  assert.equal(player.play.mock.callCount(), 1);
+  assert.deepEqual(player.queue.tracks, ['first', 'next']);
+  await assert.rejects(music.getOrCreatePlayer({ guildId: 'guild', voiceChannelId: 'other' }), /channel changed/);
+  await player.destroy();
+  await assert.rejects(music.enqueue(player, 'late'), /ended/);
+});
+
+test('oversized metadata and queue pages serialize safely, lyrics preserve long lines and clamp page requests', async t => {
+  const { client, player, music } = await voiceFixture();
+  const huge = 'x'.repeat(9000);
+  player.queue.current = { info: { title: huge, author: huge, uri: 'https://' + huge, artworkUrl: 'https://[' }, requester: huge };
+  const payload = buildControlPanelPayload(player);
+  const json = payload.embeds[0].toJSON();
+  assert.ok(json.description.length <= 4096 && json.fields.every(field => field.value.length <= 1024));
+  assert.equal(json.thumbnail, undefined);
+  player.queue.tracks = Array(1200).fill(player.queue.current);
+  const { embed, page, totalPages } = buildQueueEmbed(player, 500, 500);
+  assert.equal(page, 100);
+  assert.equal(totalPages, 100);
+  assert.ok(embed.toJSON().description.length <= 4096);
+  assert.equal(paginateLyrics(huge, 8000).join(''), huge);
+  await loadCommands(client);
+  const lyrics = makeInteraction(client, { commandName: 'lyrics', options: { getString: () => 'demo', getInteger: () => 99 } });
+  t.mock.method(globalThis, 'fetch', async () => {
+    assert.equal(lyrics.deferred, true);
+    return Response.json([{ trackName: 'Demo', plainLyrics: huge }]);
+  });
+  await client.commands.get('lyrics').execute(lyrics);
+  assert.equal(lyrics.responses[1][1].embeds[0].toJSON().footer.text, 'Page 3 of 3');
+
+  player.queue.current = null;
+  music.searchWithFallback = async () => ({ loadType: 'error', exception: { message: huge } });
+  const play = makeInteraction(client, {
+    commandName: 'play', member: { voice: { channelId: 'voice' } }, options: { getString: () => 'demo' },
+  });
+  await client.commands.get('play').execute(play);
+  assert.ok(play.responses[1][1].content.length <= 2000);
+  assert.equal(music.idleTimers.size, 1);
+  await music.shutdown();
+});
+
+test('owner reconnect restores a removed node without destroying players or racing native retries', async () => {
+  const ll = createFakeLavalinkManager();
+  const nodes = [{ id: 'missing' }, { id: 'retrying' }];
+  const music = new MusicManager({ user: { id: 'bot' } }, { nodes, lavalinkFactory: () => ll });
+  await music.init();
+  const connect = mock.fn();
+  ll.nodeManager.nodes.set('retrying', { isNodeReconnecting: true, connect: offline });
+  ll.nodeManager.createNode = config => ({ ...config, connect });
+  const result = await music.reconnectNodes();
+  assert.equal(result.reconnected, 1);
+  assert.equal(connect.mock.callCount(), 1);
+  assert.equal(ll.nodeManager.reconnectAll.mock.callCount(), 0);
+});
+
+test('slow saved playlists stop before the interaction expires and report partial progress', async t => {
+  const { client, player, music } = await voiceFixture();
+  await loadCommands(client);
+  const track = { info: { title: 'Demo', author: 'Artist' } };
+  await saveUserPlaylist(client.db, 'listener', 'list', [track, track]);
+  const interaction = makeInteraction(client, {
+    commandName: 'playlist', member: { voice: { channelId: 'voice' } }, createdTimestamp: Date.now(),
+    options: { getSubcommand: () => 'load', getString: () => 'list' },
+  });
+  t.mock.method(music, 'searchWithFallback', async () => {
+    t.mock.method(Date, 'now', () => interaction.createdTimestamp + 14 * 60 * 1000);
+    return { tracks: [track] };
+  });
+  await client.commands.get('playlist').execute(interaction);
+  assert.match(interaction.responses[1][1].content, /1\/2/);
+  assert.equal(player.queue.tracks.length, 1);
+});
+
+test('a re-opened socket cannot reuse a stale session and only fresh sessions restart stranded playback', async () => {
+  const { music, player, ll } = await voiceFixture();
+  const node = player.node;
+  node.reconnect = mock.fn();
+  player.voice = { token: 'offline' };
+  player.queue.current.info = { duration: 120000, isSeekable: true };
+  player.filterManager = { applyPlayerFilters: mock.fn(async () => {}) };
+  player.position = 42000;
+  for (const resumed of [false, true]) {
+    node.connected = false;
+    ll.nodeManager.emit('disconnect', node, { code: 1006 });
+    node.connected = true;
+    ll.nodeManager.emit('connect', node);
+    assert.equal(music.useable, false);
+    ll.nodeManager.emit('raw', node, { op: 'ready', resumed });
+    node.sessionId = 'fresh';
+    await flush();
+    assert.equal(music.useable, true);
+    assert.equal(player.play.mock.callCount(), 1);
+    assert.equal(player.play.mock.calls[0].arguments[0].position, 42000);
+  }
+  await music.shutdown();
 });

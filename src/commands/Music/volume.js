@@ -1,5 +1,5 @@
 import { InteractionContextType, SlashCommandBuilder } from 'discord.js';
-import { checkMusicCommandAccess } from '../../music/helpers.js';
+import { prepareMusicCommand, checkMusicCommandAccess } from '../../music/helpers.js';
 import { MAX_VOLUME, MIN_VOLUME, clampVolume, updateGuildMusicConfig } from '../../music/musicState.js';
 
 export default {
@@ -16,7 +16,7 @@ export default {
       .setMaxValue(MAX_VOLUME)),
 
   async execute(interaction) {
-    await interaction.deferReply();
+    if (!await prepareMusicCommand(interaction)) return;
 
     const check = await checkMusicCommandAccess(interaction, {
       action: 'volume',

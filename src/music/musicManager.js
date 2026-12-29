@@ -1,4 +1,5 @@
-import { LavalinkManager } from 'lavalink-client';
+import { countHumanListeners } from './djGuard.js';
+import { FilterManager, LavalinkManager, Player } from 'lavalink-client';
 import { z } from 'zod';
 import { logger } from '../utils/logger.js';
 import {
@@ -31,7 +32,7 @@ const RawNodeSchema = z.object({
     return false;
   }),
   regions: z.array(z.string()).optional(),
-  retryAmount: z.coerce.number().int().min(0).max(50).optional(),
+  retryAmount: z.coerce.number().int().min(1).max(50).optional(),
   retryDelay: z.coerce.number().int().min(500).max(60_000).optional(),
 });
 
@@ -40,7 +41,7 @@ function normalizeNodeEntry(raw, index) {
   return {
     id: parsed.id || `node-${index + 1}`,
     host: parsed.host,
-    port: parsed.port,
+    port: raw.port == null && parsed.secure ? 443 : parsed.port,
     authorization: parsed.authorization,
     secure: Boolean(parsed.secure),
     ...(parsed.regions ? { regions: parsed.regions } : {}),
@@ -94,7 +95,7 @@ export function parseLavalinkNodes(env = process.env) {
       {
         id: env?.LAVALINK_ID?.trim() || 'main',
         host,
-        port: env?.LAVALINK_PORT || 2333,
+        port: env?.LAVALINK_PORT || undefined,
         authorization,
         secure: env?.LAVALINK_SECURE || false,
       },
@@ -119,6 +120,7 @@ export function checkDaveReadiness(infoOrVersion) {
     }
   } else if (infoOrVersion && typeof infoOrVersion === 'object') {
     const v = infoOrVersion.version ?? infoOrVersion;
+    if (typeof v === 'string') return checkDaveReadiness(v);
     if (typeof v?.major === 'number' && typeof v?.minor === 'number') {
       major = v.major;
       minor = v.minor;
@@ -164,6 +166,16 @@ function transformRequester(requester) {
   };
 }
 
+class MusicFilters extends FilterManager {
+  applyPlayerFilters() {
+    // changeNode in 2.11.3 fires this promise without awaiting it. Keep the
+    // original rejection visible to callers that do await filter changes.
+    const result = super.applyPlayerFilters();
+    result.catch(error => logger.warn(`Lavalink filter update failed: ${error.message}`));
+    return result;
+  }
+}
+
 export class MusicManager {
   constructor(client, {
     nodes = null,
@@ -180,6 +192,9 @@ export class MusicManager {
     this.lavalink = null;
     this.panels = new ControlPanelTracker();
     this.idleTimers = new Map();
+    this.retired = new WeakSet();
+    this.awaitingSession = new WeakSet();
+    this.enqueueTasks = new WeakMap();
     this.reconnectTimers = new Map();
     this.reconnectAttempts = new Map();
     this.restoring247 = false;
@@ -191,25 +206,36 @@ export class MusicManager {
   }
 
   get useable() {
-    return Boolean(this.lavalink?.useable);
+    return Boolean(!this.shuttingDown && this.lavalink?.useable && this.getHealthyNodes().length);
   }
 
   createLavalinkInstance(clientData) {
+    const music = this;
     const options = {
       nodes: this.nodeConfigs.map((node) => ({ ...node })),
       sendToShard: (guildId, payload) => {
-        this.client.guilds?.cache?.get?.(guildId)?.shard?.send?.(payload);
+        return this.client.guilds?.cache?.get?.(guildId)?.shard?.send?.(payload);
       },
       client: clientData,
       autoSkip: true,
-      autoMove: true,
+      // Only one migration path. Node.close also migrates when autoMove is true.
+      autoMove: false,
+      playerClass: class MusicPlayer extends Player {
+        filterManager = new MusicFilters(this);
+
+        async destroy(...args) {
+          // destroy() clears voiceChannelId and may fail before playerDestroy.
+          music.cleanupPlayer(this, this.voiceChannelId);
+          return super.destroy(...args);
+        }
+      },
       catchLifeCycleRejections: true,
       playerOptions: {
         defaultSearchPlatform: 'ytsearch',
         clientBasedPositionUpdateInterval: 500,
         requesterTransformer: transformRequester,
         onDisconnect: {
-          autoReconnect: true,
+          autoReconnect: false,
           destroyPlayer: false,
         },
         onEmptyQueue: {
@@ -230,7 +256,11 @@ export class MusicManager {
   async init() {
     if (!this.configured) return false;
     if (this.lavalink?.initiated) return true;
+    this.initializing ??= this.initializeLavalink().finally(() => { this.initializing = null; });
+    return this.initializing;
+  }
 
+  async initializeLavalink() {
     const clientData = {
       id: this.client.user?.id || this.client.config?.bot?.clientId || '',
       username: this.client.user?.username || 'YurisChamber',
@@ -239,6 +269,7 @@ export class MusicManager {
     this.lavalink = this.createLavalinkInstance(clientData);
     this.attachListeners();
     await this.lavalink.init(clientData);
+    if (!this.lavalink.initiated) return false;
     logger.info(`MusicManager initialized with ${this.nodeConfigs.length} Lavalink node(s)`);
     return true;
   }
@@ -260,30 +291,28 @@ export class MusicManager {
   attachListeners() {
     const nm = this.lavalink?.nodeManager;
     if (nm?.on) {
+      // /info (connect) and the WebSocket ready packet can arrive in either order.
+      nm.on('raw', (node, payload) => {
+        if (payload?.op !== 'ready') return;
+        // The client assigns sessionId just after emitting raw.
+        queueMicrotask(() => {
+          const reconnect = this.awaitingSession.delete(node);
+          if (!node.connected || this.shuttingDown) return;
+          if (reconnect && !payload.resumed) {
+            this.restoreNodePlayers(node).catch(error => logger.warn('Player recovery failed:', error));
+          }
+          if (node.info) this.onNodeReady(node);
+        });
+      });
       nm.on('connect', (node) => {
         const nodeId = node?.id || node?.options?.id;
         this.clearReconnectTimer(nodeId);
         this.reconnectAttempts.delete(nodeId);
         logger.info(`Lavalink node connected: ${nodeId}`);
 
-        if (!node.info && typeof node.fetchInfo === 'function') {
-          node.fetchInfo().then((info) => {
-            if (info) node.info = info;
-            const dave = checkDaveReadiness(node.info);
-            if (!dave.daveReady && dave.warning) {
-              logger.warn(`Lavalink node ${nodeId}: ${dave.warning}`);
-            }
-          }).catch(() => {});
-        } else if (node.info) {
-          const dave = checkDaveReadiness(node.info);
-          if (!dave.daveReady && dave.warning) {
-            logger.warn(`Lavalink node ${nodeId}: ${dave.warning}`);
-          }
-        }
-
-        this.restore247Guilds().catch((error) => {
-          logger.error('Failed to restore 24/7 voice guilds on node connect:', error);
-        });
+        const dave = checkDaveReadiness(node.info);
+        if (!dave.daveReady) logger.warn(`Lavalink node ${nodeId}: ${dave.warning}`);
+        if (node.sessionId && !this.awaitingSession.has(node)) this.onNodeReady(node);
       });
 
       nm.on('disconnect', (node, reason) => {
@@ -291,18 +320,31 @@ export class MusicManager {
         logger.warn(`Lavalink node disconnected: ${nodeId} (${reason?.code ?? 'no-code'} ${reason?.reason ?? ''})`);
         if (this.shuttingDown) return;
 
+        // 2.11.3 leaves the old sessionId on the node until the next ready packet.
+        this.awaitingSession.add(node);
         this.migrateNodePlayers(nodeId).catch((error) => {
           logger.error(`Player migration failed after node ${nodeId} disconnect:`, error);
         });
-        this.scheduleNodeReconnect(node);
+        // Native close() owns retries. Explicit disconnect() does not retry.
+        if (typeof node.reconnect !== 'function') this.scheduleNodeReconnect(node);
       });
 
       nm.on('error', (node, error) => {
         const nodeId = node?.id || node?.options?.id;
-        logger.error(`Lavalink node error (${nodeId}): ${error?.message || error}`);
-        if (!this.shuttingDown && node && !node.connected) {
+        logger.error(`Lavalink node error (${nodeId}): ${error?.message || node?.message || error}`);
+        if (!nodeId || this.shuttingDown) return;
+        if (node.connected && !node.info && node.disconnect) {
+          // Failed /info on an open socket. Close normally before the client's
+          // error path attempts an invalid WebSocket close code (500).
+          node.disconnect('InfoUnavailable');
+          this.scheduleNodeReconnect(node);
+        } else if (!node.connected && !node.isNodeReconnecting && typeof node.reconnect !== 'function') {
           this.scheduleNodeReconnect(node);
         }
+      });
+
+      nm.on('destroy', (node, reason) => {
+        if (reason === 'NodeReconnectFail') this.scheduleNodeReconnect(node);
       });
 
       nm.on('reconnecting', (node) => {
@@ -311,15 +353,25 @@ export class MusicManager {
     }
 
     if (this.lavalink?.on) {
-      this.lavalink.on('trackStart', async (player, track) => {
-        this.clearIdleTimer(player.guildId);
+      this.lavalink.on('error', error => logger.error('Lavalink manager error:', error));
+      const listen = (event, handler) => this.lavalink.on(event, (...args) => {
+        handler(...args).catch(error => logger.warn(`Lavalink ${event} failed: ${error.message}`));
+      });
+      listen('trackStart', async (player, track) => {
+        if (!this.isCurrent(player)) return;
+        if (this.countHumanListenersInPlayerChannel(player) !== 0) this.clearIdleTimer(player.guildId);
         const guildConfig = await this.safeGetGuildConfig(player.guildId);
+        if (!this.isCurrent(player) || player.queue.current !== track) return;
+        if (this.countHumanListenersInPlayerChannel(player) === 0 && !guildConfig?.stay247?.enabled) {
+          this.scheduleIdleDisconnect(player.guildId, true);
+        }
         if (guildConfig) {
           player.setData?.('autoplay', Boolean(guildConfig.autoplay));
         }
 
         await this.panels.sendOrReplace(this.client, player, guildConfig);
 
+        if (!this.isCurrent(player) || player.queue.current !== track) return;
         if (guildConfig?.vcStatusEnabled !== false && player.voiceChannelId && track?.info?.title) {
           const status = `Playing: ${track.info.title}${track.info.author ? ` - ${track.info.author}` : ''}`;
           await updateVoiceChannelStatus(this.client, player.voiceChannelId, status);
@@ -334,43 +386,73 @@ export class MusicManager {
         logger.warn(`Track stuck in guild ${player?.guildId} (${track?.info?.title || 'unknown'}) threshold=${payload?.thresholdMs}ms`);
       });
 
-      this.lavalink.on('queueEnd', async (player) => {
-        if (player.voiceChannelId) {
-          await clearVoiceChannelStatus(this.client, player.voiceChannelId);
-        }
-        await this.panels.retirePanel(this.client, player.guildId, { disableOnly: true });
-
+      listen('queueEnd', async player => {
+        if (!this.isCurrent(player) || player.queue.current) return;
         const guildConfig = await this.safeGetGuildConfig(player.guildId);
-        if (!guildConfig?.stay247?.enabled) {
-          this.scheduleIdleDisconnect(player.guildId);
-        }
+        if (!this.isCurrent(player) || player.queue.current) return;
+        if (!guildConfig?.stay247?.enabled) this.scheduleIdleDisconnect(player.guildId);
+        await Promise.all([
+          clearVoiceChannelStatus(this.client, player.voiceChannelId),
+          this.panels.retirePanel(this.client, player.guildId, { disableOnly: true }),
+        ]);
       });
 
-      this.lavalink.on('playerDestroy', async (player) => {
-        this.clearIdleTimer(player.guildId);
-        await this.panels.retirePanel(this.client, player.guildId);
-        if (player.voiceChannelId) {
-          await clearVoiceChannelStatus(this.client, player.voiceChannelId);
-        }
-      });
-
-      this.lavalink.on('playerVoiceLeave', async (player) => {
-        const humans = this.countHumanListenersInPlayerChannel(player);
-        if (humans !== null && humans === 0) {
-          const guildConfig = await this.safeGetGuildConfig(player.guildId);
-          if (!guildConfig?.stay247?.enabled) {
-            this.scheduleIdleDisconnect(player.guildId);
-          }
-        }
-      });
-
-      this.lavalink.on('playerVoiceJoin', (player) => {
-        const humans = this.countHumanListenersInPlayerChannel(player);
-        if (humans !== null && humans > 0) {
-          this.clearIdleTimer(player.guildId);
-        }
-      });
+      this.lavalink.on('playerDestroy', player => this.cleanupPlayer(player));
+      listen('playerDisconnect', (player, channelId) => this.handleBotDisconnect(player, channelId));
     }
+  }
+
+  async restoreNodePlayers(node) {
+    // A fresh session has no remote player. Recover only guilds that could
+    // not migrate, leaving resumed sessions and migrated players alone.
+    for (const player of this.lavalink.players.values()) {
+      if (!this.isCurrent(player) || player.node !== node || !player.voice?.token) continue;
+      if (!node.connected || this.awaitingSession.has(node)) return;
+      try {
+        const info = player.queue.current?.info;
+        if (!info) {
+          await node.updatePlayer({ guildId: player.guildId, playerOptions: { voice: player.voice } });
+          continue;
+        }
+        const position = info.isSeekable && player.position < info.duration ? player.position : 0;
+        await player.play({ position, paused: player.paused, voice: player.voice });
+        await player.filterManager.applyPlayerFilters();
+      } catch (error) {
+        logger.warn(`Could not restore player ${player.guildId}: ${error.message}`);
+      }
+    }
+  }
+
+  onNodeReady(node) {
+    if (this.shuttingDown || !node.connected || !node.sessionId) return;
+    this.restore247Guilds().catch(error => logger.error('Failed to restore 24/7 voice guilds:', error));
+    const offline = new Set();
+    for (const player of this.lavalink.players.values()) {
+      if (player.node && !player.node.connected) offline.add(player.node.id);
+    }
+    for (const id of offline) {
+      this.migrateNodePlayers(id).catch(error => logger.warn(`Could not recover players from ${id}: ${error.message}`));
+    }
+  }
+
+  isCurrent(player) {
+    return !this.shuttingDown && !this.retired.has(player) && this.getPlayer(player.guildId) === player;
+  }
+
+  cleanupPlayer(player, channelId = player.voiceChannelId ?? player.options?.voiceChannelId) {
+    if (this.retired.has(player)) return;
+    this.retired.add(player);
+    const current = this.getPlayer(player.guildId);
+    if (current && current !== player) return;
+    this.clearIdleTimer(player.guildId);
+    void this.panels.retirePanel(this.client, player.guildId);
+    if (channelId) void clearVoiceChannelStatus(this.client, channelId);
+  }
+
+  async handleBotDisconnect(player, channelId) {
+    if (!this.isCurrent(player) || (player.voiceChannelId && player.voiceChannelId !== channelId)) return;
+    this.cleanupPlayer(player, channelId);
+    await player.destroy('Disconnected', false);
   }
 
   async safeGetGuildConfig(guildId) {
@@ -386,32 +468,38 @@ export class MusicManager {
   countHumanListenersInPlayerChannel(player) {
     const guild = this.client.guilds?.cache?.get?.(player?.guildId);
     const channel = guild?.channels?.cache?.get?.(player?.voiceChannelId);
-    const members = channel?.members;
-    if (!members) return null;
-    if (typeof members.filter === 'function') {
-      return members.filter((m) => !m?.user?.bot).size;
-    }
-    return null;
+    return countHumanListeners(channel);
   }
 
-  scheduleIdleDisconnect(guildId) {
-    this.clearIdleTimer(guildId);
-    if (this.shuttingDown) return;
+  async updateVoiceIdle(player) {
+    const { guildId } = player;
+    if (this.countHumanListenersInPlayerChannel(player) !== 0) {
+      this.clearIdleTimer(guildId);
+      return;
+    }
+    if (this.idleTimers.has(guildId)) return;
+    const config = await this.safeGetGuildConfig(guildId);
+    if (!this.isCurrent(player) || config?.stay247?.enabled) return;
+    if (this.countHumanListenersInPlayerChannel(player) === 0) this.scheduleIdleDisconnect(guildId, true);
+  }
+
+  scheduleIdleDisconnect(guildId, emptyVoice = false) {
+    const player = this.getPlayer(guildId);
+    if (!player || !this.isCurrent(player) || this.idleTimers.has(guildId)) return;
 
     const timer = setTimeout(async () => {
-      this.idleTimers.delete(guildId);
-      const player = this.getPlayer(guildId);
-      if (!player) return;
-
-      const guildConfig = await this.safeGetGuildConfig(guildId);
-      if (guildConfig?.stay247?.enabled) return;
-
-      const humans = this.countHumanListenersInPlayerChannel(player);
-      const stillPlayingWithListeners = Boolean(player.playing && (humans === null || humans > 0));
-      if (stillPlayingWithListeners) return;
-
-      logger.info(`Idle timeout reached in guild ${guildId}, disconnecting player.`);
-      await player.destroy('IdleTimeout').catch(() => {});
+      try {
+        const config = await this.safeGetGuildConfig(guildId);
+        if (this.idleTimers.get(guildId) !== timer || !this.isCurrent(player)) return;
+        if (config?.stay247?.enabled || (!config && this.client.db)) return;
+        const empty = this.countHumanListenersInPlayerChannel(player) === 0;
+        if (!empty && (emptyVoice || player.playing || player.paused || player.queue.current)) return;
+        await player.destroy('IdleTimeout');
+      } catch (error) {
+        logger.warn(`Idle disconnect failed for guild ${guildId}: ${error.message}`);
+      } finally {
+        if (this.idleTimers.get(guildId) === timer) this.idleTimers.delete(guildId);
+      }
     }, this.idleTimeoutMs);
 
     timer.unref?.();
@@ -442,12 +530,15 @@ export class MusicManager {
     this.reconnectAttempts.set(nodeId, attempt);
     const delay = Math.min(this.reconnectBaseDelayMs * Math.pow(2, attempt - 1), MAX_RECONNECT_DELAY_MS);
 
-    const timer = setTimeout(() => {
+    const timer = setTimeout(async () => {
       this.reconnectTimers.delete(nodeId);
-      if (this.shuttingDown || node.connected) return;
+      if (this.shuttingDown || node.connected || node.isNodeReconnecting) return;
       try {
         logger.info(`Attempting backoff reconnect for Lavalink node ${nodeId} (attempt ${attempt})`);
-        node.connect?.();
+        const nm = this.lavalink.nodeManager;
+        // After exhausting its native retries the node removes itself.
+        const target = nm.nodes.get(nodeId) ?? nm.createNode?.(node.options) ?? node;
+        if (!target.connected && !target.isNodeReconnecting) await target.connect();
       } catch (error) {
         logger.warn(`Reconnect attempt failed for node ${nodeId}: ${error?.message}`);
         this.scheduleNodeReconnect(node);
@@ -461,32 +552,25 @@ export class MusicManager {
   async migrateNodePlayers(failedNodeId) {
     if (!this.lavalink?.players || !this.lavalink?.nodeManager) return 0;
 
-    const candidates = this.getHealthyNodes().filter((n) => (n.id || n.options?.id) !== failedNodeId);
+    const candidates = this.getHealthyNodes().filter(n => n.id !== failedNodeId);
     if (candidates.length === 0) return 0;
 
-    const targetNode = candidates[0];
-    const targetId = targetNode.id || targetNode.options?.id;
     let migrated = 0;
 
     for (const player of this.lavalink.players.values()) {
       const currentNodeId = player.node?.id || player.node?.options?.id;
       if (currentNodeId !== failedNodeId) continue;
 
-      try {
-        if (typeof player.changeNode === 'function') {
-          await player.changeNode(targetNode, false);
+      for (const target of candidates) {
+        if (!this.isCurrent(player) || !target.connected || !target.sessionId || this.awaitingSession.has(target)) continue;
+        try {
+          await player.changeNode(target, false);
           migrated += 1;
-        } else if (typeof player.moveNode === 'function') {
-          await player.moveNode(targetId);
-          migrated += 1;
+          break;
+        } catch (error) {
+          logger.warn(`Failed to migrate player ${player.guildId} from ${failedNodeId} to ${target.id}: ${error?.message}`);
         }
-      } catch (error) {
-        logger.warn(`Failed to migrate player ${player.guildId} from ${failedNodeId} to ${targetId}: ${error?.message}`);
       }
-    }
-
-    if (migrated > 0) {
-      logger.info(`Migrated ${migrated} player(s) from ${failedNodeId} to ${targetId}`);
     }
     return migrated;
   }
@@ -494,16 +578,8 @@ export class MusicManager {
   getHealthyNodes() {
     const nm = this.lavalink?.nodeManager;
     if (!nm) return [];
-    if (typeof nm.leastUsedNodes === 'function') {
-      const sorted = nm.leastUsedNodes('players');
-      if (Array.isArray(sorted) && sorted.length > 0) {
-        return sorted.filter((n) => n?.connected);
-      }
-    }
-    if (nm.nodes) {
-      return [...nm.nodes.values()].filter((n) => n?.connected);
-    }
-    return [];
+    return nm.leastUsedNodes('players').filter(node =>
+      node.connected && node.info && node.sessionId && !this.awaitingSession.has(node));
   }
 
   getPlayer(guildId) {
@@ -515,11 +591,17 @@ export class MusicManager {
       throw new Error('No Lavalink audio nodes are currently connected.');
     }
 
-    let player = this.getPlayer(guildId);
     const guildConfig = await this.safeGetGuildConfig(guildId);
+    let player = this.getPlayer(guildId);
+    if (player && (player.voiceChannelId !== voiceChannelId || !this.isCurrent(player))) {
+      throw new Error('Voice channel changed. Please try again.');
+    }
 
     if (!player) {
+      const [node] = this.getHealthyNodes();
+      if (!node) throw new Error('No Lavalink audio nodes are currently ready.');
       player = this.lavalink.createPlayer({
+        node,
         guildId,
         voiceChannelId,
         textChannelId,
@@ -528,7 +610,7 @@ export class MusicManager {
         selfMute: false,
         instaUpdateFiltersFix: true,
       });
-      player.setData?.('autoplay', Boolean(guildConfig?.autoplay));
+      if (guildConfig) player.setData?.('autoplay', Boolean(guildConfig.autoplay));
     } else if (textChannelId && player.textChannelId !== textChannelId) {
       player.textChannelId = textChannelId;
     }
@@ -538,6 +620,27 @@ export class MusicManager {
     }
 
     return player;
+  }
+
+  async enqueue(player, tracks, guildConfig) {
+    // Two concurrent /play or /playlist requests must only start playback once.
+    const previous = this.enqueueTasks.get(player);
+    const task = (async () => {
+      if (previous) await previous.catch(() => {});
+      if (!this.isCurrent(player)) throw new Error('Playback ended during search.');
+      const wasIdle = !player.playing && !player.paused && !player.queue.current;
+      await player.queue.add(tracks);
+      if (wasIdle && this.isCurrent(player)) await player.play();
+      return wasIdle;
+    })();
+    this.enqueueTasks.set(player, task);
+    try {
+      const started = await task;
+      if (!started && this.isCurrent(player)) await this.panels.refresh(this.client, player, guildConfig);
+      return started;
+    } finally {
+      if (this.enqueueTasks.get(player) === task) this.enqueueTasks.delete(player);
+    }
   }
 
   /**
@@ -555,16 +658,13 @@ export class MusicManager {
     const hasExplicitPrefix = EXPLICIT_SOURCE_PREFIX_REGEX.test(trimmed);
     const isExplicitYoutube = YOUTUBE_PREFIX_REGEX.test(trimmed);
 
-    // Direct URLs (Spotify, Apple Music, Deezer, SoundCloud, YouTube, etc.)
-    if (isUrl) {
-      const result = await player.search({ query: trimmed }, requester);
-      return { ...result, fallbackUsed: null };
-    }
-
-    // Explicit non-YouTube search prefixes (e.g. spsearch:, scsearch:, amsearch:, dzsearch:)
-    if (hasExplicitPrefix && !isExplicitYoutube) {
-      const result = await player.search({ query: trimmed }, requester);
-      return { ...result, fallbackUsed: null };
+    if (isUrl || (hasExplicitPrefix && !isExplicitYoutube)) {
+      try {
+        const result = await player.search({ query: trimmed, ...(isUrl && { source: 'link' }) }, requester);
+        return { ...result, fallbackUsed: null };
+      } catch (error) {
+        return { loadType: 'error', tracks: [], exception: { message: error.message }, fallbackUsed: null };
+      }
     }
 
     // Default YouTube search (or explicit ytsearch:/ytmsearch:) with SoundCloud fallback
@@ -609,12 +709,12 @@ export class MusicManager {
       const autoplayEnabled = Boolean(player.getData?.('autoplay') ?? guildConfig?.autoplay);
       if (!autoplayEnabled || !lastTrack?.info) return;
 
-      const recentIds = new Set(
-        [
-          lastTrack.info.identifier,
-          ...(player.queue?.previous || []).slice(0, 15).map((t) => t?.info?.identifier),
-        ].filter(Boolean),
-      );
+      const recent = [lastTrack, ...(player.queue?.previous || []).slice(0, 15)];
+      const alreadyPlayed = track => recent.some(previous =>
+        (previous?.encoded && previous.encoded === track.encoded)
+        || (previous?.info?.identifier && previous.info.identifier === track.info.identifier)
+        || (previous?.info?.uri && previous.info.uri === track.info.uri)
+        || (previous?.info?.isrc && previous.info.isrc === track.info.isrc));
 
       const query = lastTrack.info.author && lastTrack.info.author !== 'Unknown'
         ? `${lastTrack.info.author} ${lastTrack.info.title}`
@@ -626,9 +726,10 @@ export class MusicManager {
       });
 
       const candidate = (result.tracks || []).find(
-        (t) => t?.info?.identifier && !recentIds.has(t.info.identifier),
+        t => t?.info?.identifier && !alreadyPlayed(t),
       );
-      if (candidate) {
+      if (candidate && this.isCurrent(player) && !player.queue.current && !player.queue.tracks.length
+          && player.getData?.('autoplay') !== false) {
         await player.queue.add(candidate);
       }
     } catch (error) {
@@ -679,7 +780,10 @@ export class MusicManager {
         }
 
         try {
+          const [node] = this.getHealthyNodes();
+          if (!node || this.shuttingDown) break;
           const player = existing || this.lavalink.createPlayer({
+            node,
             guildId,
             voiceChannelId: stay247.voiceChannelId,
             textChannelId: stay247.textChannelId || undefined,
@@ -773,30 +877,18 @@ export class MusicManager {
     const nm = this.lavalink?.nodeManager;
     if (!nm) return { reconnected: 0, message: 'Lavalink is not configured.' };
 
-    if (nodeId) {
-      const node = nm.getNode?.(nodeId) ?? nm.nodes?.get?.(nodeId);
-      if (!node) return { reconnected: 0, message: `Node "${nodeId}" not found.` };
-      this.clearReconnectTimer(nodeId);
-      this.reconnectAttempts.delete(nodeId);
-      node.disconnect?.('OwnerReconnect');
-      node.connect?.();
-      return { reconnected: 1, message: `Reconnect triggered for node \`${nodeId}\`.` };
-    }
-
-    for (const id of [...this.reconnectTimers.keys()]) {
-      this.clearReconnectTimer(id);
-    }
-    this.reconnectAttempts.clear();
-
-    if (typeof nm.reconnectAll === 'function') {
-      const count = await nm.reconnectAll();
-      return { reconnected: count, message: `Reconnect triggered for ${count} node(s).` };
-    }
-
+    const configs = this.nodeConfigs.filter(config => !nodeId || config.id === nodeId);
+    if (!configs.length) return { reconnected: 0, message: `Node "${nodeId}" not found.` };
     let count = 0;
-    for (const node of nm.nodes?.values?.() ?? []) {
-      node.connect?.();
-      count += 1;
+    for (const config of configs) {
+      // reconnectAll destroys active players, and throws on an empty registry.
+      const node = nm.nodes.get(config.id) ?? nm.createNode(config);
+      if (node.isNodeReconnecting) continue;
+      this.clearReconnectTimer(config.id);
+      this.reconnectAttempts.delete(config.id);
+      if (node.connected) node.disconnect('OwnerReconnect');
+      node.connect();
+      count++;
     }
     return { reconnected: count, message: `Reconnect triggered for ${count} node(s).` };
   }
@@ -824,8 +916,11 @@ export class MusicManager {
       }),
     );
 
-    if (typeof this.lavalink.nodeManager?.disconnectAll === 'function') {
-      await this.lavalink.nodeManager.disconnectAll(false, true);
+    const nm = this.lavalink.nodeManager;
+    if (this.lavalink.useable) await nm.disconnectAll(true, true);
+    // disconnectAll skips offline nodes and throws if none are online.
+    for (const node of nm.nodes.values()) {
+      if (!node.connected) node.destroy?.('Shutdown');
     }
   }
 }

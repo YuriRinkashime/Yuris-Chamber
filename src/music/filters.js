@@ -108,7 +108,10 @@ export async function applyFilterPreset(player, presetName) {
     throw new Error('Player filter manager is unavailable.');
   }
 
+  // 2.11.3 resetFilters re-applies the stored equalizer bands.
+  if (fm.equalizerBands.some(band => band?.gain)) await fm.clearEQ();
   await fm.resetFilters();
+  player.setData?.('activeFilter', 'off');
 
   switch (preset.id) {
     case 'off':

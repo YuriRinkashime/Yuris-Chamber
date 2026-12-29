@@ -53,6 +53,20 @@ export function ensureMusicReady(client) {
   return { ok: true, music };
 }
 
+export async function prepareMusicCommand(interaction) {
+  if (interaction.deferred) return true;
+  const ready = ensureMusicReady(interaction.client);
+  if (!ready.ok) {
+    await replyMusicEphemeral(interaction, ready.reason);
+    return false;
+  }
+  const name = interaction.commandName;
+  const privateReply = ['pause', 'resume', 'dj'].includes(name)
+    || (name === 'playlist' && interaction.options.getSubcommand() !== 'load');
+  await interaction.deferReply(privateReply ? { flags: MessageFlags.Ephemeral } : {});
+  return true;
+}
+
 export async function replyMusicEphemeral(interaction, content) {
   const payload = typeof content === 'string'
     ? { content, flags: MessageFlags.Ephemeral }
@@ -70,6 +84,7 @@ export async function checkMusicCommandAccess(interaction, {
   requireTrack = false,
   requireVoiceChannel = true,
   requireDj = true,
+  deferUpdate = false,
 } = {}) {
   const ready = ensureMusicReady(interaction.client);
   if (!ready.ok) {
@@ -87,19 +102,26 @@ export async function checkMusicCommandAccess(interaction, {
     return { ok: false, reason: 'There is no track playing right now.' };
   }
 
-  const guildMusicConfig = interaction.client?.db
-    ? await getGuildMusicConfig(interaction.client.db, interaction.guildId)
-    : null;
-
-  const access = evaluateMusicAccess({
+  const accessOptions = {
     userId: interaction.user?.id,
     member: interaction.member,
     player,
-    guildMusicConfig,
     action,
     requireVoiceChannel,
     requireDj,
-  });
+  };
+  if (deferUpdate) {
+    const voice = evaluateMusicAccess({ ...accessOptions, requireDj: false });
+    if (!voice.allowed) return { ok: false, reason: voice.reason, code: voice.code };
+    await interaction.deferUpdate();
+  }
+  const guildMusicConfig = interaction.client?.db && !['queue', 'lyrics'].includes(action)
+    ? await getGuildMusicConfig(interaction.client.db, interaction.guildId)
+    : null;
+  if (player !== music.getPlayer(interaction.guildId) || (requireTrack && !player?.queue?.current)) {
+    return { ok: false, reason: 'Playback changed. Please try again.' };
+  }
+  const access = evaluateMusicAccess({ ...accessOptions, guildMusicConfig });
 
   if (!access.allowed) {
     return { ok: false, reason: access.reason, code: access.code };

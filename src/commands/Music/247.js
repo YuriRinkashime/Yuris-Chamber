@@ -1,5 +1,5 @@
 import { InteractionContextType, SlashCommandBuilder } from 'discord.js';
-import { checkMusicCommandAccess } from '../../music/helpers.js';
+import { prepareMusicCommand, checkMusicCommandAccess } from '../../music/helpers.js';
 import { disableStay247, updateGuildMusicConfig } from '../../music/musicState.js';
 
 export default {
@@ -13,7 +13,7 @@ export default {
       .setDescription('Enable or disable 24/7 voice persistence (omit to toggle)')),
 
   async execute(interaction) {
-    await interaction.deferReply();
+    if (!await prepareMusicCommand(interaction)) return;
 
     const explicit = interaction.options.getBoolean('enabled');
     const check = await checkMusicCommandAccess(interaction, {
@@ -63,6 +63,8 @@ export default {
       await music.panels.refresh(interaction.client, player, updated);
       if (!player.playing && !player.paused) {
         music.scheduleIdleDisconnect(interaction.guildId);
+      } else {
+        await music.updateVoiceIdle(player);
       }
     }
 

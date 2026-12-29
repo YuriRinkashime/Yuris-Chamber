@@ -1,5 +1,5 @@
-import { InteractionContextType, MessageFlags, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
-import { checkMusicCommandAccess } from '../../music/helpers.js';
+import { InteractionContextType, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
+import { prepareMusicCommand, checkMusicCommandAccess } from '../../music/helpers.js';
 import { formatTrackDuration } from '../../music/controlPanel.js';
 
 export default {
@@ -18,41 +18,36 @@ export default {
   async autocomplete(interaction, client) {
     const focused = interaction.options.getFocused().trim();
     if (!focused || focused.length < 2 || /^https?:\/\//i.test(focused)) {
-      return interaction.respond([]);
+      return [];
     }
 
     const music = client?.music;
     if (!music?.useable) {
-      return interaction.respond([]);
+      return [];
     }
 
     const node = music.getHealthyNodes()[0];
     if (!node || typeof node.search !== 'function') {
-      return interaction.respond([]);
+      return [];
     }
 
-    try {
-      const result = await music.searchWithFallback(node, focused, interaction.user);
-      const choices = (result.tracks || []).slice(0, 5).map((track) => {
-        const title = String(track.info?.title || 'Unknown').slice(0, 65);
-        const author = String(track.info?.author || '').slice(0, 25);
-        const label = author ? `${title} - ${author}` : title;
-        const value = track.info?.uri && track.info.uri.length <= 100
-          ? track.info.uri
-          : `${title} ${author}`.trim().slice(0, 100);
-        return {
-          name: label.slice(0, 100),
-          value,
-        };
-      });
-      return interaction.respond(choices);
-    } catch {
-      return interaction.respond([]);
-    }
+    const result = await music.searchWithFallback(node, focused, interaction.user);
+    return (result.tracks || []).slice(0, 5).map((track) => {
+      const title = String(track.info?.title || 'Unknown').slice(0, 65);
+      const author = String(track.info?.author || '').slice(0, 25);
+      const label = author ? `${title} - ${author}` : title;
+      const value = track.info?.uri && track.info.uri.length <= 100
+        ? track.info.uri
+        : `${title} ${author}`.trim().slice(0, 100);
+      return {
+        name: label.slice(0, 100),
+        value,
+      };
+    });
   },
 
   async execute(interaction) {
-    await interaction.deferReply();
+    if (!await prepareMusicCommand(interaction)) return;
 
     const check = await checkMusicCommandAccess(interaction, {
       action: 'play',
@@ -85,34 +80,23 @@ export default {
 
     const result = await music.searchWithFallback(player, query, interaction.user);
     if (!result || result.loadType === 'error' || result.loadType === 'empty' || !result.tracks?.length) {
-      const detail = result?.exception?.message ? ` (${result.exception.message})` : '';
+      if (!player.queue.current && !guildMusicConfig?.stay247?.enabled) music.scheduleIdleDisconnect(player.guildId);
+      const detail = result?.exception?.message ? ` (${String(result.exception.message).slice(0, 500)})` : '';
       return interaction.editReply({
         content: `No playable tracks found for **${query.slice(0, 100)}**${detail}.`,
       });
     }
 
-    const wasIdle = !player.playing && !player.paused && !player.queue.current;
-
     if (result.loadType === 'playlist') {
-      await player.queue.add(result.tracks);
+      await music.enqueue(player, result.tracks, guildMusicConfig);
       const playlistName = result.playlist?.title || result.playlist?.name || 'Playlist';
-      if (wasIdle) {
-        await player.play();
-      } else {
-        await music.panels.refresh(interaction.client, player, guildMusicConfig);
-      }
       return interaction.editReply({
         content: `Queued **${result.tracks.length}** tracks from **${playlistName.slice(0, 120)}**.`,
       });
     }
 
     const track = result.tracks[0];
-    await player.queue.add(track);
-    if (wasIdle) {
-      await player.play();
-    } else {
-      await music.panels.refresh(interaction.client, player, guildMusicConfig);
-    }
+    const wasIdle = await music.enqueue(player, track, guildMusicConfig);
 
     const duration = track.info?.isStream ? 'LIVE' : formatTrackDuration(track.info?.duration);
     const fallbackNote = result.fallbackUsed === 'scsearch' ? ' *(via SoundCloud fallback)*' : '';

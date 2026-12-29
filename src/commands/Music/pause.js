@@ -1,5 +1,5 @@
-import { InteractionContextType, MessageFlags, SlashCommandBuilder } from 'discord.js';
-import { checkMusicCommandAccess } from '../../music/helpers.js';
+import { InteractionContextType, SlashCommandBuilder } from 'discord.js';
+import { prepareMusicCommand, checkMusicCommandAccess } from '../../music/helpers.js';
 
 export default {
   slashOnly: true,
@@ -9,7 +9,7 @@ export default {
     .setContexts(InteractionContextType.Guild),
 
   async execute(interaction) {
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    if (!await prepareMusicCommand(interaction)) return;
 
     const check = await checkMusicCommandAccess(interaction, {
       action: 'pause',

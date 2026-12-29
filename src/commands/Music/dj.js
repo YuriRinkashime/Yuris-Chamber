@@ -1,4 +1,5 @@
-import { EmbedBuilder, InteractionContextType, MessageFlags, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
+import { prepareMusicCommand } from '../../music/helpers.js';
+import { EmbedBuilder, InteractionContextType, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
 import { getColor, isOwner } from '../../config/bot.js';
 import { getGuildMusicConfig, updateGuildMusicConfig } from '../../music/musicState.js';
 
@@ -30,10 +31,10 @@ export default {
       .setDescription('View current DJ role and server music settings')),
 
   async execute(interaction) {
+    if (!await prepareMusicCommand(interaction)) return;
     const sub = interaction.options.getSubcommand(true);
 
     if (sub === 'view') {
-      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const config = await getGuildMusicConfig(interaction.client.db, interaction.guildId);
       const embed = new EmbedBuilder()
         .setTitle('Server Music Settings')
@@ -55,13 +56,10 @@ export default {
     }
 
     if (!canConfigureDj(interaction)) {
-      return interaction.reply({
+      return interaction.editReply({
         content: 'You need **Manage Server** permission to configure the DJ role.',
-        flags: MessageFlags.Ephemeral,
       });
     }
-
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     if (sub === 'role') {
       const role = interaction.options.getRole('role', true);

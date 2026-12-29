@@ -1,5 +1,5 @@
 import { InteractionContextType, SlashCommandBuilder } from 'discord.js';
-import { checkMusicCommandAccess } from '../../music/helpers.js';
+import { prepareMusicCommand, checkMusicCommandAccess } from '../../music/helpers.js';
 import { FILTER_PRESET_CHOICES, applyFilterPreset } from '../../music/filters.js';
 
 export default {
@@ -15,7 +15,7 @@ export default {
       .addChoices(...FILTER_PRESET_CHOICES)),
 
   async execute(interaction) {
-    await interaction.deferReply();
+    if (!await prepareMusicCommand(interaction)) return;
 
     const check = await checkMusicCommandAccess(interaction, {
       action: 'filter',

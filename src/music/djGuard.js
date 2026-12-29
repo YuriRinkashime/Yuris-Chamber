@@ -22,7 +22,16 @@ function hasMemberRole(member, roleId) {
   return false;
 }
 
-function countHumanListeners(voiceChannel) {
+export function countHumanListeners(voiceChannel) {
+  // Guild members may be evicted from the bounded cache while still in voice.
+  const states = voiceChannel?.guild?.voiceStates?.cache;
+  if (states) {
+    let count = 0;
+    for (const state of states.values()) {
+      if (state.channelId === voiceChannel.id && !state.member?.user?.bot && state.id !== voiceChannel.client?.user?.id) count++;
+    }
+    return count;
+  }
   const members = voiceChannel?.members;
   if (!members) return null;
   if (typeof members.filter === 'function') {
@@ -76,7 +85,6 @@ export function evaluateMusicAccess({
   const memberVoiceChannel = member?.voice?.channel ?? null;
   const memberVoiceChannelId = member?.voice?.channelId ?? memberVoiceChannel?.id ?? null;
   const botVoiceChannelId = player?.voiceChannelId ?? null;
-  const isBotActiveInVc = Boolean(botVoiceChannelId && (player?.playing || player?.paused || player?.connected || player?.queue?.current));
 
   if (requireVoiceChannel) {
     if (!memberVoiceChannelId) {
@@ -117,7 +125,7 @@ export function evaluateMusicAccess({
   }
 
   const humanCount = countHumanListeners(memberVoiceChannel);
-  if (humanCount !== null && humanCount <= 1 && memberVoiceChannelId) {
+  if (humanCount !== null && humanCount === 1 && memberVoiceChannelId && (!botVoiceChannelId || memberVoiceChannelId === botVoiceChannelId)) {
     return { allowed: true, code: 'ALLOWED', by: 'alone' };
   }
 

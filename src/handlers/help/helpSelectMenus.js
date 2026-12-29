@@ -265,10 +265,7 @@ export async function createAllCommandsMenu(page = 1, client) {
                 const commandData = normalizeCommandData(command);
 
                 if (commandData) {
-                    if (
-                        commandData.name === "help" ||
-                        commandData.name === "commandlist"
-                    )
+                    if (commandData.name === "commandlist")
                         continue;
 
                     const categoryName = formatCategoryName(category);
@@ -299,6 +296,7 @@ export async function createAllCommandsMenu(page = 1, client) {
     }
 
     const totalPages = Math.ceil(allCommands.length / commandsPerPage);
+    page = Math.max(1, Math.min(totalPages, Math.floor(Number(page) || 1)));
     const startIndex = (page - 1) * commandsPerPage;
     const endIndex = startIndex + commandsPerPage;
     const pageCommands = allCommands.slice(startIndex, endIndex);

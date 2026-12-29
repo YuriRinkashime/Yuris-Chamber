@@ -50,26 +50,25 @@ export function parseArtistAndTitle(rawTitle = '', rawAuthor = '') {
 }
 
 export function paginateLyrics(text, maxChars = 3800) {
+  maxChars = Math.max(1, Math.min(3800, Math.floor(Number(maxChars) || 3800)));
   const normalized = String(text || '').trim();
   if (!normalized) return [];
   if (normalized.length <= maxChars) return [normalized];
 
-  const lines = normalized.split('\n');
   const pages = [];
-  let current = '';
-
-  for (const line of lines) {
-    const safeLine = line.length > maxChars ? `${line.slice(0, maxChars - 3)}...` : line;
-    const candidate = current ? `${current}\n${safeLine}` : safeLine;
-    if (candidate.length > maxChars) {
-      if (current) pages.push(current);
-      current = safeLine;
-    } else {
-      current = candidate;
+  let start = 0;
+  while (start < normalized.length && pages.length < 100) {
+    let end = Math.min(start + maxChars, normalized.length);
+    if (end < normalized.length) {
+      const newline = normalized.lastIndexOf('\n', end);
+      if (newline > start) end = newline;
+      else if (end > start + 1 && /[\uD800-\uDBFF]/.test(normalized[end - 1])) end--;
     }
+    const page = normalized.slice(start, end).trim();
+    if (page) pages.push(page);
+    start = end;
+    if (normalized[start] === '\n') start++;
   }
-
-  if (current) pages.push(current);
   return pages;
 }
 
@@ -248,6 +247,6 @@ export async function fetchLyrics({
 
   return {
     found: false,
-    reason: `No lyrics found for "${searchQuery}".`,
+    reason: `No lyrics found for "${searchQuery.slice(0, 300)}".`,
   };
 }

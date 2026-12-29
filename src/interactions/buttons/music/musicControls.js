@@ -10,27 +10,31 @@ import { fetchLyrics } from '../../../music/lyricsService.js';
 import { updateGuildMusicConfig } from '../../../music/musicState.js';
 
 function ephemeralError(interaction, content) {
-  return interaction.reply({ content, flags: MessageFlags.Ephemeral });
+  const payload = { content, flags: MessageFlags.Ephemeral };
+  return interaction.deferred ? interaction.followUp(payload).catch(() => {}) : interaction.reply(payload);
 }
 
 function makeControlButton(name, action, { requireTrack = true, handler }) {
   return {
     name,
     async execute(interaction) {
-      const check = await checkMusicCommandAccess(interaction, {
-        action,
-        requirePlayer: true,
-        requireTrack,
-        requireVoiceChannel: true,
-        requireDj: true,
-      });
-
-      if (!check.ok) {
-        return ephemeralError(interaction, check.reason);
+      let feedback;
+      try {
+        const check = await checkMusicCommandAccess(interaction, {
+          action,
+          requirePlayer: true,
+          requireTrack,
+          requireVoiceChannel: true,
+          requireDj: true,
+          deferUpdate: true,
+        });
+        if (!check.ok) return ephemeralError(interaction, check.reason);
+        feedback = await handler(interaction, check);
+      } catch (error) {
+        // editReply after deferUpdate would overwrite the public panel.
+        if (!interaction.deferred) throw error;
+        return ephemeralError(interaction, 'Could not update playback. Please try again.');
       }
-
-      await interaction.deferUpdate();
-      const feedback = await handler(interaction, check);
       if (feedback) {
         await interaction.followUp({ content: feedback, flags: MessageFlags.Ephemeral }).catch(() => {});
       }
@@ -158,7 +162,7 @@ export default [
 
         const header = [result.title, result.artist].filter(Boolean).join(' - ') || track.info?.title || 'Lyrics';
         const totalPages = result.pages.length;
-        const suffix = totalPages > 1 ? `\n\n*(Showing page 1 of ${totalPages})*` : '';
+        const suffix = totalPages > 1 ? `\n\n*(Page 1 of ${totalPages}. Use /lyrics page to read more.)*` : '';
         const embed = new EmbedBuilder()
           .setTitle(`Lyrics: ${header}`.slice(0, 256))
           .setColor(getColor('primary'))

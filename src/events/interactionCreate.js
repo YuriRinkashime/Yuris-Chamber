@@ -1,3 +1,4 @@
+import { prepareMusicCommand } from '../music/helpers.js';
 import { channelAllows } from '../utils/channelLocks.js';
 import { Events, MessageFlags } from 'discord.js';
 import { logger } from '../utils/logger.js';
@@ -41,6 +42,33 @@ function withTraceContext(context = {}, traceContext = {}) {
     ...context };
 }
 
+// The dispatcher owns the single response, even if the node answers late.
+async function dispatchAutocomplete(interaction, client) {
+  let timer;
+  let choices = [];
+  try {
+    const command = client.commands.get(interaction.commandName);
+    const remaining = 2400 - Math.max(0, Date.now() - (interaction.createdTimestamp ?? Date.now()));
+    if (remaining > 0 && command?.autocomplete && (!isMaintenanceMode() || isOwner(interaction.user?.id))) {
+      choices = await Promise.race([
+        command.autocomplete(interaction, client),
+        new Promise(resolve => { timer = setTimeout(() => resolve([]), remaining); }),
+      ]);
+    }
+  } catch (error) {
+    logger.debug('Autocomplete failed:', error?.message);
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!interaction.responded) {
+    try {
+      await interaction.respond(Array.isArray(choices) ? choices : []);
+    } catch (error) {
+      logger.debug('Autocomplete response unavailable:', error?.message);
+    }
+  }
+}
+
 export default {
   name: Events.InteractionCreate,
   async execute(interaction, client) {
@@ -53,8 +81,9 @@ export default {
         InteractionHelper.patchInteractionResponses(interaction);
         ResponseCoordinator.attach(interaction);
 
+        if (interaction.isAutocomplete()) return dispatchAutocomplete(interaction, client);
+
         if (isMaintenanceMode() && !isOwner(interaction.user?.id)) {
-          if (interaction.isAutocomplete()) return await interaction.respond([]);
           await interaction.reply({
             content: getMaintenanceMessage(),
             flags: MessageFlags.Ephemeral,
@@ -130,6 +159,8 @@ export default {
                 ),
               );
             }
+
+            if (command.category === 'Music' && !await prepareMusicCommand(interaction)) return;
 
             if (PRIVATE_DEFER.has(interaction.commandName) &&
                 !await InteractionHelper.safeDefer(interaction, { flags: MessageFlags.Ephemeral })) return;
@@ -242,24 +273,6 @@ export default {
               ),
             );
           }
-        } else if (interaction.isAutocomplete()) {
-          const autocompleteCommand = client.commands.get(
-            interaction.commandName,
-          );
-          if (autocompleteCommand?.autocomplete) {
-            try {
-              await autocompleteCommand.autocomplete(interaction, client);
-            } catch (error) {
-              logger.error('Error handling command autocomplete:', {
-                error: error.message,
-                guildId: interaction.guildId,
-                commandName: interaction.commandName });
-              await interaction.respond([]).catch(() => {});
-            }
-            return;
-          }
-
-          await interaction.respond([]);
         } else if (interaction.isButton()) {
           const [customId, ...args] = interaction.customId.split(':');
           const button = client.buttons.get(customId);

@@ -1,5 +1,5 @@
 import { InteractionContextType, SlashCommandBuilder } from 'discord.js';
-import { checkMusicCommandAccess } from '../../music/helpers.js';
+import { prepareMusicCommand, checkMusicCommandAccess } from '../../music/helpers.js';
 import { updateGuildMusicConfig } from '../../music/musicState.js';
 
 export default {
@@ -13,7 +13,7 @@ export default {
       .setDescription('Explicitly turn autoplay on or off (omit to toggle)')),
 
   async execute(interaction) {
-    await interaction.deferReply();
+    if (!await prepareMusicCommand(interaction)) return;
 
     const check = await checkMusicCommandAccess(interaction, {
       action: 'autoplay',

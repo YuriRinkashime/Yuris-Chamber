@@ -1,3 +1,4 @@
+import { prepareMusicCommand } from '../../music/helpers.js';
 import { EmbedBuilder, InteractionContextType, SlashCommandBuilder } from 'discord.js';
 import { getColor } from '../../config/bot.js';
 import { fetchLyrics } from '../../music/lyricsService.js';
@@ -11,10 +12,15 @@ export default {
     .addStringOption((option) => option
       .setName('query')
       .setDescription('Optional song title / artist to search')
-      .setMaxLength(150)),
+      .setMaxLength(150))
+    .addIntegerOption(option => option
+      .setName('page')
+      .setDescription('Lyrics page number')
+      .setMinValue(1)
+      .setMaxValue(100)),
 
   async execute(interaction) {
-    await interaction.deferReply();
+    if (!await prepareMusicCommand(interaction)) return;
 
     const customQuery = interaction.options.getString('query')?.trim() || '';
     const player = interaction.client.music?.getPlayer?.(interaction.guildId) ?? null;
@@ -43,14 +49,13 @@ export default {
 
       const header = [result.title, result.artist].filter(Boolean).join(' - ') || customQuery || 'Lyrics';
       const totalPages = result.pages.length;
-      const body = result.pages[0] || '';
-      const suffix = totalPages > 1 ? `\n\n*(Showing page 1 of ${totalPages})*` : '';
+      const page = Math.max(1, Math.min(interaction.options.getInteger('page') ?? 1, totalPages));
 
       const embed = new EmbedBuilder()
         .setTitle(`Lyrics: ${header}`.slice(0, 256))
         .setColor(getColor('primary'))
-        .setDescription(`${body}${suffix}`.slice(0, 4096))
-        .setFooter({ text: `Page 1 of ${totalPages}` });
+        .setDescription(result.pages[page - 1])
+        .setFooter({ text: `Page ${page} of ${totalPages}` });
 
       return interaction.editReply({ embeds: [embed] });
     } catch (error) {
