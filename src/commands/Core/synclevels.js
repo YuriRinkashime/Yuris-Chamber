@@ -47,7 +47,7 @@ export default {
       sample = await getUserLevelData(client, guild.id, uid);
     }
 
-    const summary = await reconcileLevelRoles(client, guild.id);
+    const summary = await reconcileLevelRoles(client, guild.id, one ? { userId: one.id } : {});
 
     const embed = new EmbedBuilder()
       .setColor(0xff4655)
@@ -55,7 +55,8 @@ export default {
       .setDescription(
         `Guild \`${guild.id}\`\n` +
           `Level keys found: **${keys.length}**\n` +
-          `Roles re-awarded: **${summary.rolesReAwarded}**\n` +
+          `Roles added / re-awarded: **${summary.rolesReAwarded}**\n` +
+          `Lower/outdated roles removed: **${summary.rolesRemoved}**\n` +
           `Errors: **${summary.errors}**`,
       )
       .setFooter({ text: 'If keys=0, levels for THIS server were never stored under this guild id' });

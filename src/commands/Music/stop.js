@@ -28,7 +28,11 @@ export default {
 
     if (guildMusicConfig?.stay247?.enabled) {
       await player.stopPlaying(true, false);
-      await music.panels.retirePanel(interaction.client, interaction.guildId, { disableOnly: true });
+      await music.panels.retirePanel(interaction.client, interaction.guildId, {
+        disableOnly: true,
+        player,
+        guildConfig: guildMusicConfig,
+      });
       if (voiceChannelId) await clearVoiceChannelStatus(interaction.client, voiceChannelId);
       return interaction.editReply({ content: 'Stopped playback and cleared the queue (staying in voice for 24/7 mode).' });
     }

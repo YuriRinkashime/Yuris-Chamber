@@ -146,14 +146,14 @@ export function buildControlPanelButtons(player, { disabled = false, autoplay = 
   return validateMusicComponents([row1, row2]);
 }
 
-export function buildNowPlayingContainer(player, guildConfig = null, { includeControls = false, disabled = false } = {}) {
+export function buildNowPlayingContainer(player, guildConfig = null, { includeControls = false, disabled = false, notice = null } = {}) {
   const track = player?.queue?.current ?? null;
   const paused = Boolean(player?.paused);
   const repeatMode = player?.repeatMode || 'off';
   const activeFilterId = getActiveFilter(player);
   const filterPreset = getFilterPreset(activeFilterId);
   const autoplay = Boolean(player?.getData?.('autoplay') ?? guildConfig?.autoplay);
-  const stay247 = Boolean(guildConfig?.stay247?.enabled);
+  const stay247 = Boolean(guildConfig?.stay247?.enabled ?? player?.getData?.('stay247') ?? player?.stay247);
   const queueLength = player?.queue?.tracks?.length ?? 0;
   const volume = player?.volume ?? guildConfig?.defaultVolume ?? 60;
 
@@ -167,13 +167,19 @@ export function buildNowPlayingContainer(player, guildConfig = null, { includeCo
     badges.push(`Filter: ${filterPreset.label}`);
   }
 
-  const accentColor = !track ? 'muted' : paused ? 'warning' : 'music';
+  const accentColor = !track ? (notice ? 'danger' : 'muted') : paused ? 'warning' : 'music';
   const body = [];
 
   if (!track) {
-    body.push(
-      textDisplay('### Music Player · Idle\nNo track is currently playing. Use `/play` to add music.'),
-    );
+    if (notice) {
+      body.push(
+        textDisplay(`### Music Player · Playback Error\n${truncateText(notice, 600)}`),
+      );
+    } else {
+      body.push(
+        textDisplay('### Music Player · Idle\nNo track is currently playing. Use `/play` to add music.'),
+      );
+    }
   } else {
     const info = track.info || {};
     const safeTitle = truncateText(info.title || 'Unknown Track', 180);
@@ -220,13 +226,13 @@ export function buildNowPlayingPayload(player, guildConfig = null, { ephemeral =
   return buildV2Payload(container, { ephemeral, edit });
 }
 
-export function buildControlPanelPayload(player, guildConfig = null, { disabled = false, edit = false } = {}) {
-  const container = buildNowPlayingContainer(player, guildConfig, { includeControls: true, disabled });
+export function buildControlPanelPayload(player, guildConfig = null, { disabled = false, edit = false, notice = null } = {}) {
+  const container = buildNowPlayingContainer(player, guildConfig, { includeControls: true, disabled, notice });
   return buildV2Payload(container, { edit });
 }
 
-function panelEdit(message, player, guildConfig, disabled = false) {
-  const payload = buildControlPanelPayload(player, guildConfig, { disabled, edit: true });
+function panelEdit(message, player, guildConfig, disabled = false, { notice = null } = {}) {
+  const payload = buildControlPanelPayload(player, guildConfig, { disabled, edit: true, notice });
   if (!(message.flags & MessageFlags.IsComponentsV2) && (message.content || message.embeds?.length)) {
     return { ...payload, content: null, embeds: [] };
   }
@@ -262,23 +268,34 @@ export class ControlPanelTracker {
     return null;
   }
 
-  async retirePanel(client, guildId, { disableOnly = false } = {}) {
+  async retirePanel(client, guildId, { disableOnly = false, player = null, guildConfig = null, notice = null } = {}) {
     this.pending.delete(guildId);
     const existing = this.panels.get(guildId);
     if (!existing) return;
     this.panels.delete(guildId);
 
     // A refresh that already sent its edit must finish before the final disable.
-    return Mutex.runExclusive(existing, () => this.retireMessage(client, guildId, existing, disableOnly));
+    return Mutex.runExclusive(existing, () =>
+      this.retireMessage(client, guildId, existing, { disableOnly, player, guildConfig, notice }),
+    );
   }
 
-  async retireMessage(client, guildId, existing, disableOnly) {
+  async retireMessage(client, guildId, existing, { disableOnly = false, player = null, guildConfig = null, notice = null } = {}) {
     try {
       const channel = await this.resolveChannel(client, existing.channelId);
       const message = await channel?.messages?.fetch?.(existing.messageId).catch(() => null);
       if (!message) return;
 
-      const disabledPayload = panelEdit(message, null, null, true);
+      const idlePlayer = player
+        ? {
+            queue: { current: null, tracks: [] },
+            volume: player.volume,
+            repeatMode: player.repeatMode,
+            stay247: player.stay247,
+            getData: typeof player.getData === 'function' ? (key) => player.getData(key) : undefined,
+          }
+        : null;
+      const disabledPayload = panelEdit(message, idlePlayer, guildConfig, true, { notice });
       if (disableOnly) {
         await message.edit(disabledPayload).catch(() => {});
       } else {

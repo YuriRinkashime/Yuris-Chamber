@@ -1,9 +1,9 @@
-import { setTimeout as delay } from 'node:timers/promises';
 import { countHumanListeners } from './djGuard.js';
 import { FilterManager, LavalinkManager, LavalinkNode, Player } from 'lavalink-client';
 import { z } from 'zod';
 import { booleanFlag, dynamicApiUrl } from '../config/env.js';
 import { logger } from '../utils/logger.js';
+import { buildErrorCard, truncateText } from '../utils/componentsV2.js';
 import {
   ControlPanelTracker,
   clearVoiceChannelStatus,
@@ -28,6 +28,9 @@ const MAX_RESPONSE_BYTES = 64 * 1024;
 const URL_REGEX = /^https?:\/\//i;
 const EXPLICIT_SOURCE_PREFIX_REGEX = /^[a-z0-9]+search:/i;
 const YOUTUBE_PREFIX_REGEX = /^ytm?search:/i;
+const VOICE_HANDSHAKE_TIMEOUT_MS = 3_000;
+const VOICE_DISCONNECT_ACK_TIMEOUT_MS = 250;
+const MAX_RETRIED_TRACK_KEYS = 50;
 
 const RawNodeSchema = z.object({
   id: z.string().trim().min(1).max(64).optional(),
@@ -256,6 +259,13 @@ export class MusicManager {
     this.resettingVoice = new WeakSet();
     this.pendingVoiceServer = new WeakMap();
     this.voiceUpdates = new WeakMap();
+    this.voiceWaiters = new WeakMap();
+    this.disconnectWaiters = new WeakMap();
+    this.fallbackAttemptedTracks = new WeakSet();
+    this.retriedTrackKeys = new WeakMap();
+    this.trackErrorRecoveries = new WeakMap();
+    this.queueEndPending = new WeakSet();
+    this.lastPlaybackErrors = new WeakMap();
     this.reconnectTimers = new Map();
     this.reconnectAttempts = new Map();
     this.dnsFailures = new Map();
@@ -370,25 +380,39 @@ export class MusicManager {
         return;
       }
       const maybePromise = this.lavalink.sendRawData(packet);
-      if (player && packet.t === 'VOICE_SERVER_UPDATE' && maybePromise?.then) {
-        // The client populates player.voice before the node acknowledges the
-        // PATCH. A rejected update must never count as a working handshake.
-        this.voiceUpdates.set(player, maybePromise);
-        maybePromise.then(() => {
-          if (this.voiceUpdates.get(player) === maybePromise) this.voiceUpdates.delete(player);
-        }, () => {
-          if (this.voiceUpdates.get(player) !== maybePromise) return;
-          this.voiceUpdates.delete(player);
-          this.staleVoice.add(player);
-        });
+      if (player && packet.t === 'VOICE_SERVER_UPDATE') {
+        if (maybePromise?.then) {
+          // The client populates player.voice before the node acknowledges the
+          // PATCH. A rejected update must never count as a working handshake.
+          this.voiceUpdates.set(player, maybePromise);
+          maybePromise.then(() => {
+            if (this.voiceUpdates.get(player) === maybePromise) this.voiceUpdates.delete(player);
+            this.notifyVoiceWaiters(player);
+          }, () => {
+            if (this.voiceUpdates.get(player) !== maybePromise) return;
+            this.voiceUpdates.delete(player);
+            this.staleVoice.add(player);
+            this.notifyVoiceWaiters(player);
+          });
+        } else {
+          this.notifyVoiceWaiters(player);
+        }
       }
-      if (player && packet.t === 'VOICE_STATE_UPDATE' && packet.d.user_id === this.client.user.id
-          && packet.d.channel_id && this.pendingVoiceServer.has(player)) {
-        const pending = this.pendingVoiceServer.get(player);
-        this.pendingVoiceServer.delete(player);
-        Promise.resolve(maybePromise).then(() => {
-          if (this.isCurrent(player) && player.voice?.sessionId === packet.d.session_id) this.sendRawData(pending);
-        }).catch(() => {}); // original rejection is logged below
+      if (player && packet.t === 'VOICE_STATE_UPDATE' && packet.d?.user_id === this.client.user?.id) {
+        if (!packet.d.channel_id) {
+          Promise.resolve(maybePromise).finally(() => this.notifyDisconnectWaiters(player)).catch(() => {});
+        } else if (this.pendingVoiceServer.has(player)) {
+          const pending = this.pendingVoiceServer.get(player);
+          this.pendingVoiceServer.delete(player);
+          Promise.resolve(maybePromise).then(() => {
+            if (this.isCurrent(player) && player.voice?.sessionId === packet.d.session_id) {
+              this.sendRawData(pending);
+            }
+            this.notifyVoiceWaiters(player);
+          }).catch(() => {}); // original rejection is logged below
+        } else {
+          Promise.resolve(maybePromise).finally(() => this.notifyVoiceWaiters(player)).catch(() => {});
+        }
       }
       if (maybePromise && typeof maybePromise.catch === 'function') {
         maybePromise.catch((error) => {
@@ -476,14 +500,12 @@ export class MusicManager {
       });
       listen('trackStart', async (player, track) => {
         if (!this.isCurrent(player)) return;
+        this.lastPlaybackErrors.delete(player);
         if (this.countHumanListenersInPlayerChannel(player) !== 0) this.clearIdleTimer(player.guildId);
-        const guildConfig = await this.safeGetGuildConfig(player.guildId);
+        const guildConfig = await this.hydratePlayerConfig(player);
         if (!this.isCurrent(player) || player.queue.current !== track) return;
-        if (this.countHumanListenersInPlayerChannel(player) === 0 && !guildConfig?.stay247?.enabled) {
+        if (this.countHumanListenersInPlayerChannel(player) === 0 && !guildConfig?.stay247?.enabled && !player.getData?.('stay247')) {
           this.scheduleIdleDisconnect(player.guildId, true);
-        }
-        if (guildConfig) {
-          player.setData?.('autoplay', Boolean(guildConfig.autoplay));
         }
 
         await this.panels.sendOrReplace(this.client, player, guildConfig);
@@ -496,24 +518,74 @@ export class MusicManager {
       });
 
       this.lavalink.on('trackError', (player, track, payload) => {
-        logger.warn(`trackError ${playerContext(player)} reason=${payload?.exception?.message ?? payload?.error ?? payload?.message ?? 'unknown'}`);
+        const recovery = this.handleTrackError(player, track, payload).catch((error) => {
+          logger.warn(`trackError recovery failed ${playerContext(player)}: ${error?.message}`);
+        });
+        if (player) {
+          this.trackErrorRecoveries.set(player, recovery);
+          recovery.finally(() => {
+            if (this.trackErrorRecoveries.get(player) === recovery) {
+              this.trackErrorRecoveries.delete(player);
+            }
+          });
+        }
       });
       this.lavalink.on('trackStuck', (player, track, payload) => {
         logger.warn(`trackStuck ${playerContext(player)} reason=${payload?.reason ?? 'threshold exceeded'} threshold=${payload?.thresholdMs}ms`);
       });
       this.lavalink.on('playerSocketClosed', (player, payload) => {
+        const code = Number(payload?.code);
         logger.warn(`playerSocketClosed ${playerContext(player)} code=${payload?.code} reason=${payload?.reason ?? 'unknown'}`);
-        if (player && [4006, 4014, 4017].includes(Number(payload?.code))) this.staleVoice.add(player);
+        if (player && [4006, 4014, 4017].includes(code)) {
+          // Intentional disconnect() during resetVoice triggers a delayed 4014/4006
+          // for the torn-down voice socket; do not poison the fresh reconnect handshake.
+          if (this.resettingVoice.has(player) && (code === 4014 || code === 4006)) {
+            logger.debug(`Ignoring expected playerSocketClosed code=${code} during voice reset ${playerContext(player)}`);
+          } else {
+            this.staleVoice.add(player);
+            this.notifyVoiceWaiters(player);
+          }
+        }
       });
 
       listen('queueEnd', async player => {
-        if (!this.isCurrent(player) || player.queue.current) return;
-        const guildConfig = await this.safeGetGuildConfig(player.guildId);
-        if (!this.isCurrent(player) || player.queue.current) return;
-        if (!guildConfig?.stay247?.enabled) this.scheduleIdleDisconnect(player.guildId);
+        if (!this.isCurrent(player)) return;
+        this.queueEndPending.add(player);
+        try {
+          const pendingRecovery = this.trackErrorRecoveries.get(player);
+          if (pendingRecovery) await pendingRecovery;
+        } finally {
+          this.queueEndPending.delete(player);
+        }
+        if (!this.isCurrent(player) || player.queue.current || player.playing) return;
+        const guildConfig = await this.hydratePlayerConfig(player);
+        if (!this.isCurrent(player) || player.queue.current || player.playing) return;
+        if (!guildConfig?.stay247?.enabled && !player.getData?.('stay247')) {
+          this.scheduleIdleDisconnect(player.guildId);
+        }
+
+        const errState = this.lastPlaybackErrors.get(player);
+        const hasFreshError = Boolean(errState && !errState.displayed && Date.now() - errState.timestamp < 15_000);
+        if (hasFreshError) {
+          errState.displayed = true;
+          this.lastPlaybackErrors.delete(player);
+          await Promise.all([
+            clearVoiceChannelStatus(this.client, player.voiceChannelId),
+            this.panels.get(player.guildId)
+              ? this.panels.retirePanel(this.client, player.guildId, {
+                  disableOnly: true,
+                  player,
+                  guildConfig,
+                  notice: errState.notice,
+                })
+              : this.sendPlaybackErrorNotice(player, errState.notice),
+          ]);
+          return;
+        }
+
         await Promise.all([
           clearVoiceChannelStatus(this.client, player.voiceChannelId),
-          this.panels.retirePanel(this.client, player.guildId, { disableOnly: true }),
+          this.panels.retirePanel(this.client, player.guildId, { disableOnly: true, player, guildConfig }),
         ]);
       });
 
@@ -524,8 +596,197 @@ export class MusicManager {
 
   markNodeStale(node) {
     for (const player of this.lavalink.players.values()) {
-      if (player.node === node) this.staleVoice.add(player);
+      if (player.node === node) {
+        this.staleVoice.add(player);
+        this.notifyVoiceWaiters(player);
+      }
     }
+  }
+
+  applyGuildConfigToPlayer(player, guildConfig) {
+    if (!player || !guildConfig) return;
+    const stay247Enabled = Boolean(guildConfig?.stay247?.enabled);
+    player.setData?.('stay247', stay247Enabled);
+    player.stay247 = stay247Enabled;
+    player.setData?.('autoplay', Boolean(guildConfig.autoplay));
+  }
+
+  async hydratePlayerConfig(player, guildConfig = null) {
+    if (!player) return null;
+    const cfg = guildConfig ?? await this.safeGetGuildConfig(player.guildId);
+    if (cfg) this.applyGuildConfigToPlayer(player, cfg);
+    return cfg;
+  }
+
+  getTrackKey(track) {
+    if (!track || typeof track !== 'object') return null;
+    return track.encoded || track.info?.identifier || track.info?.uri || track.info?.title || null;
+  }
+
+  isTrackFallbackAttempted(player, track) {
+    if (!track) return true;
+    if (this.fallbackAttemptedTracks.has(track) || track.userData?.fallbackAttempted) return true;
+    const key = this.getTrackKey(track);
+    if (!key || !player) return false;
+    return Boolean(this.retriedTrackKeys.get(player)?.has(key));
+  }
+
+  markTrackFallbackAttempted(player, track) {
+    if (!track || typeof track !== 'object') return;
+    this.fallbackAttemptedTracks.add(track);
+    if (track.userData && typeof track.userData === 'object') {
+      track.userData.fallbackAttempted = true;
+    }
+    const key = this.getTrackKey(track);
+    if (!key || !player) return;
+    let set = this.retriedTrackKeys.get(player);
+    if (!set) {
+      set = new Set();
+      this.retriedTrackKeys.set(player, set);
+    }
+    set.add(key);
+    if (set.size > MAX_RETRIED_TRACK_KEYS) {
+      const oldest = set.values().next().value;
+      if (oldest !== undefined) set.delete(oldest);
+    }
+  }
+
+  async sendPlaybackErrorNotice(player, notice) {
+    if (!player?.textChannelId || !notice) return false;
+    const channel = await this.panels.resolveChannel(this.client, player.textChannelId);
+    if (!channel?.send) return false;
+    const payload = buildErrorCard('Playback failed', notice, 'Try /search or another track.');
+    await channel.send(payload).catch((error) => {
+      logger.debug(`Failed to send playback error notice in guild ${player.guildId}: ${error?.message}`);
+    });
+    return true;
+  }
+
+  async handleTrackError(player, track, payload) {
+    const exception = payload?.exception || {};
+    const message = exception.message ?? payload?.error ?? payload?.message ?? 'unknown';
+    const severity = exception.severity ?? 'unknown';
+    const cause = exception.cause ?? exception.causeStackTrace ?? 'none';
+    const title = String(track?.info?.title || 'Unknown Track');
+    const sourceName = String(track?.info?.sourceName || 'unknown');
+
+    logger.warn(
+      `trackError ${playerContext(player)} title="${title}" source=${sourceName} severity=${severity} message=${message} cause=${cause}`,
+    );
+
+    if (!player || !this.isCurrent(player)) return false;
+
+    const alreadyAttempted = this.isTrackFallbackAttempted(player, track);
+    this.markTrackFallbackAttempted(player, track);
+
+    if (!alreadyAttempted) {
+      let recovered = false;
+
+      // Bounded fallback 1: re-search title + author via SoundCloud when source isn't already SoundCloud
+      const rawTitle = String(track?.info?.title || '').trim();
+      const rawAuthor = String(track?.info?.author || '').trim();
+      const fallbackQuery = rawAuthor && rawAuthor.toLowerCase() !== 'unknown'
+        ? `${rawTitle} ${rawAuthor}`.trim()
+        : rawTitle;
+
+      if (sourceName.toLowerCase() !== 'soundcloud' && fallbackQuery && typeof player.search === 'function') {
+        try {
+          const res = await player.search({ query: fallbackQuery, source: 'scsearch' }, track?.requester);
+          const failedKey = this.getTrackKey(track);
+          const candidate = (Array.isArray(res?.tracks) ? res.tracks : []).find(
+            (t) => t && typeof t === 'object' && this.getTrackKey(t) !== failedKey,
+          );
+          if (candidate && this.isCurrent(player) && !player.playing) {
+            this.markTrackFallbackAttempted(player, candidate);
+            this.lastPlaybackErrors.delete(player);
+            if (player.queue) player.queue.current = candidate;
+            await player.play({ clientTrack: candidate, noReplace: false });
+            logger.info(`Recovered from trackError via scsearch fallback ${playerContext(player)} title="${candidate.info?.title || title}"`);
+            recovered = true;
+          }
+        } catch (fallbackErr) {
+          logger.warn(`trackError scsearch fallback failed ${playerContext(player)}: ${fallbackErr?.message}`);
+        }
+      }
+
+      // Bounded fallback 2 (only if alternate source did not recover): try another healthy Lavalink node
+      if (!recovered && this.isCurrent(player) && !player.playing && typeof player.changeNode === 'function') {
+        const currentNodeId = player.node?.id || player.node?.options?.id;
+        const altNode = this.getHealthyNodes().find((n) => (n.id || n.options?.id) !== currentNodeId);
+        if (altNode) {
+          try {
+            await player.changeNode(altNode, false);
+            if (this.isCurrent(player) && !player.playing) {
+              this.lastPlaybackErrors.delete(player);
+              if (player.queue) player.queue.current = track;
+              await player.play({ clientTrack: track, noReplace: false });
+              logger.info(`Recovered from trackError via alternate node ${altNode.id} guildId=${player.guildId} title="${title}"`);
+              recovered = true;
+            }
+          } catch (nodeErr) {
+            logger.warn(`trackError alternate-node fallback failed ${playerContext(player)}: ${nodeErr?.message}`);
+          }
+        }
+      }
+
+      if (recovered) return true;
+    }
+
+    const safeTitle = truncateText(title, 100, 'this track');
+    const notice = `Could not stream **${safeTitle}** (source playback failed). Try \`/search\` or another track.`;
+    const errState = { title: safeTitle, notice, timestamp: Date.now(), displayed: false };
+    this.lastPlaybackErrors.set(player, errState);
+
+    // Yield one turn so an immediately following queueEnd event can claim rendering on the panel.
+    await Promise.resolve();
+    if (!this.isCurrent(player) || errState.displayed || this.queueEndPending.has(player)) {
+      return false;
+    }
+
+    errState.displayed = true;
+    const guildConfig = await this.hydratePlayerConfig(player);
+    if (this.panels.get(player.guildId) && !player.playing && (!player.queue?.current || player.queue.current === track)) {
+      await this.panels.retirePanel(this.client, player.guildId, {
+        disableOnly: true,
+        player,
+        guildConfig,
+        notice,
+      });
+    } else {
+      await this.sendPlaybackErrorNotice(player, notice);
+    }
+    return false;
+  }
+
+  notifyVoiceWaiters(player) {
+    const waiters = this.voiceWaiters.get(player);
+    if (!waiters) return;
+    for (const notify of [...waiters]) notify();
+  }
+
+  notifyDisconnectWaiters(player) {
+    const waiters = this.disconnectWaiters.get(player);
+    if (!waiters) return;
+    this.disconnectWaiters.delete(player);
+    for (const resolve of waiters) resolve();
+  }
+
+  waitForVoiceDisconnect(player, timeoutMs = VOICE_DISCONNECT_ACK_TIMEOUT_MS) {
+    return new Promise((resolve) => {
+      let waiters = this.disconnectWaiters.get(player);
+      if (!waiters) {
+        waiters = new Set();
+        this.disconnectWaiters.set(player, waiters);
+      }
+      const finish = () => {
+        clearTimeout(timer);
+        waiters.delete(finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, timeoutMs);
+      timer.unref?.();
+      waiters.add(finish);
+    });
   }
 
   needsVoiceReset(player) {
@@ -550,18 +811,81 @@ export class MusicManager {
     }
   }
 
-  async waitForVoice(player, channelId) {
-    // connect() only sends the gateway request. Wait for both Discord packets.
-    for (let attempt = 0; attempt < 100; attempt++) {
-      if (!this.isCurrent(player) || this.awaitingSession.has(player.node)
-          || this.staleVoice.has(player) || player.voiceChannelId !== channelId) break;
-      if (!this.voiceUpdates.has(player) && hasVoice(player) && (!player.voice.channelId || player.voice.channelId === channelId)) {
-        this.voiceSessions.set(player, player.node?.sessionId);
-        return;
+  async waitForVoice(player, channelId, { timeoutMs = VOICE_HANDSHAKE_TIMEOUT_MS, previousVoice = null } = {}) {
+    const isFreshVoice = () => {
+      if (!hasVoice(player)) return false;
+      if (player.voice.channelId && player.voice.channelId !== channelId) return false;
+      if (
+        previousVoice
+        && previousVoice.token
+        && previousVoice.sessionId
+        && previousVoice.endpoint
+        && player.voice.token === previousVoice.token
+        && player.voice.sessionId === previousVoice.sessionId
+        && player.voice.endpoint === previousVoice.endpoint
+      ) {
+        return false;
       }
-      await delay(50);
+      return true;
+    };
+
+    const isAborted = () => (
+      !this.isCurrent(player)
+      || this.awaitingSession.has(player.node)
+      || this.staleVoice.has(player)
+      || player.voiceChannelId !== channelId
+    );
+
+    const isReady = () => !this.voiceUpdates.has(player) && isFreshVoice();
+
+    if (isAborted()) {
+      throw new Error('Voice handshake failed. Please try /reconnect.');
     }
-    throw new Error('Voice handshake failed. Please try /reconnect.');
+    if (isReady()) {
+      this.voiceSessions.set(player, player.node?.sessionId);
+      return;
+    }
+
+    // Event-driven wait for fresh VOICE_STATE_UPDATE + VOICE_SERVER_UPDATE + Lavalink PATCH ack.
+    return new Promise((resolve, reject) => {
+      let waiters = this.voiceWaiters.get(player);
+      if (!waiters) {
+        waiters = new Set();
+        this.voiceWaiters.set(player, waiters);
+      }
+
+      const cleanup = () => {
+        clearTimeout(timeoutTimer);
+        clearInterval(fallbackPoll);
+        waiters.delete(check);
+      };
+
+      const check = () => {
+        if (isAborted()) {
+          cleanup();
+          reject(new Error('Voice handshake failed. Please try /reconnect.'));
+          return;
+        }
+        if (isReady()) {
+          cleanup();
+          this.voiceSessions.set(player, player.node?.sessionId);
+          resolve();
+        }
+      };
+
+      const timeoutTimer = setTimeout(() => {
+        cleanup();
+        reject(new Error('Voice handshake failed. Please try /reconnect.'));
+      }, timeoutMs);
+      timeoutTimer.unref?.();
+
+      // Lightweight safety fallback in case voice fields are updated outside sendRawData.
+      const fallbackPoll = setInterval(check, 50);
+      fallbackPoll.unref?.();
+
+      waiters.add(check);
+      check();
+    });
   }
 
   async resetVoice(player) {
@@ -572,11 +896,13 @@ export class MusicManager {
     const current = player.queue.current;
     const paused = player.paused;
     const position = current?.info?.isSeekable && player.position < current.info.duration ? player.position : 0;
+    const previousVoice = player.voice ? { ...player.voice } : null;
     this.resettingVoice.add(player);
     this.initialJoin.delete(player);
     try {
+      const disconnectAck = this.waitForVoiceDisconnect(player, VOICE_DISCONNECT_ACK_TIMEOUT_MS);
       await player.disconnect();
-      await delay(350);
+      await disconnectAck;
       if (!this.isCurrent(player) || this.awaitingSession.has(player.node)) throw new Error('Playback ended during reconnect.');
       this.pendingVoiceServer.delete(player);
       this.voiceUpdates.delete(player);
@@ -585,7 +911,8 @@ export class MusicManager {
       if (player.options) player.options.voiceChannelId = channelId;
       player.voiceChannelId = channelId;
       await player.connect();
-      await this.waitForVoice(player, channelId);
+      await this.waitForVoice(player, channelId, { timeoutMs: VOICE_HANDSHAKE_TIMEOUT_MS, previousVoice });
+      await this.hydratePlayerConfig(player);
       if (current && player.queue.current === current) {
         await player.play({ position, paused, voice: player.voice });
         await player.filterManager?.applyPlayerFilters?.();
@@ -602,6 +929,7 @@ export class MusicManager {
     return this.runPlayerTask(player, async () => {
       if (idleOnly && (player.playing || player.paused || player.queue.current)) return false;
       if (force || this.needsVoiceReset(player)) await this.resetVoice(player);
+      else await this.hydratePlayerConfig(player);
       return true;
     });
   }
@@ -637,6 +965,8 @@ export class MusicManager {
   cleanupPlayer(player, channelId = player.voiceChannelId ?? player.options?.voiceChannelId) {
     if (this.retired.has(player)) return;
     this.retired.add(player);
+    this.notifyVoiceWaiters(player);
+    this.notifyDisconnectWaiters(player);
     const current = this.getPlayer(player.guildId);
     if (current && current !== player) return;
     this.clearIdleTimer(player.guildId);
@@ -858,10 +1188,13 @@ export class MusicManager {
       });
       this.initialJoin.add(player);
       this.voiceSessions.set(player, node.sessionId);
-      if (guildConfig) player.setData?.('autoplay', Boolean(guildConfig.autoplay));
+      this.applyGuildConfigToPlayer(player, guildConfig);
       await player.connect();
-    } else if (textChannelId && player.textChannelId !== textChannelId) {
-      player.textChannelId = textChannelId;
+    } else {
+      if (textChannelId && player.textChannelId !== textChannelId) {
+        player.textChannelId = textChannelId;
+      }
+      this.applyGuildConfigToPlayer(player, guildConfig);
     }
 
     return player;
@@ -899,6 +1232,32 @@ export class MusicManager {
     if (!trimmed) {
       return { loadType: 'empty', tracks: [], playlist: null, exception: null, fallbackUsed: null };
     }
+    if (!player || typeof player.search !== 'function') {
+      return {
+        loadType: 'error',
+        tracks: [],
+        playlist: null,
+        exception: { message: 'Audio search target is unavailable.' },
+        fallbackUsed: null,
+      };
+    }
+
+    const normalizeResult = (res, fallbackUsed = null) => {
+      if (!res || typeof res !== 'object') {
+        return { loadType: 'empty', tracks: [], playlist: null, exception: null, fallbackUsed };
+      }
+      const tracks = Array.isArray(res.tracks)
+        ? res.tracks.filter((track) => track && typeof track === 'object')
+        : [];
+      return {
+        ...res,
+        loadType: res.loadType || (tracks.length > 0 ? 'search' : 'empty'),
+        tracks,
+        playlist: res.playlist ?? null,
+        exception: res.exception ?? null,
+        fallbackUsed,
+      };
+    };
 
     const isUrl = URL_REGEX.test(trimmed);
     const hasExplicitPrefix = EXPLICIT_SOURCE_PREFIX_REGEX.test(trimmed);
@@ -907,23 +1266,29 @@ export class MusicManager {
     if (isUrl || (hasExplicitPrefix && !isExplicitYoutube)) {
       try {
         const result = await player.search({ query: trimmed, ...(isUrl && { source: 'link' }) }, requester);
-        return { ...result, fallbackUsed: null };
+        return normalizeResult(result, null);
       } catch (error) {
-        return { loadType: 'error', tracks: [], exception: { message: error.message }, fallbackUsed: null };
+        return { loadType: 'error', tracks: [], playlist: null, exception: { message: error?.message || String(error) }, fallbackUsed: null };
       }
     }
 
     // Default YouTube search (or explicit ytsearch:/ytmsearch:) with SoundCloud fallback
     const cleanQuery = isExplicitYoutube ? trimmed.replace(YOUTUBE_PREFIX_REGEX, '').trim() : trimmed;
+    if (!cleanQuery) {
+      return { loadType: 'empty', tracks: [], playlist: null, exception: null, fallbackUsed: null };
+    }
     const primarySource = isExplicitYoutube
       ? trimmed.slice(0, trimmed.indexOf(':')).toLowerCase()
       : 'ytsearch';
 
     let primaryError = null;
     try {
-      const primaryResult = await player.search({ query: cleanQuery, source: primarySource }, requester);
+      const primaryResult = normalizeResult(
+        await player.search({ query: cleanQuery, source: primarySource }, requester),
+        null,
+      );
       if (!isSearchFailure(primaryResult)) {
-        return { ...primaryResult, fallbackUsed: null };
+        return primaryResult;
       }
       primaryError = primaryResult?.exception?.message || primaryResult?.loadType || 'empty';
     } catch (error) {
@@ -931,12 +1296,15 @@ export class MusicManager {
     }
 
     // Do not start a fallback lookup or log partial input after autocomplete expires.
-    if (this.shuttingDown || Date.now() >= deadline) return { loadType: 'empty', tracks: [] };
+    if (this.shuttingDown || Date.now() >= deadline) return { loadType: 'empty', tracks: [], playlist: null, exception: null, fallbackUsed: null };
     if (!deadline) logger.warn(`Primary search (${primarySource}) failed for "${cleanQuery}" (${primaryError}); retrying via scsearch`);
 
     try {
-      const fallbackResult = await player.search({ query: cleanQuery, source: 'scsearch' }, requester);
-      return { ...fallbackResult, fallbackUsed: 'scsearch' };
+      const fallbackResult = normalizeResult(
+        await player.search({ query: cleanQuery, source: 'scsearch' }, requester),
+        'scsearch',
+      );
+      return fallbackResult;
     } catch (fallbackError) {
       return {
         loadType: 'error',
@@ -1000,6 +1368,7 @@ export class MusicManager {
         if (this.shuttingDown) break;
         const existing = this.getPlayer(guildId);
         if (existing) {
+          this.applyGuildConfigToPlayer(existing, config);
           if (this.isCurrent(existing) && this.needsVoiceReset(existing) && existing.node?.connected
               && !this.awaitingSession.has(existing.node)) {
             try {
@@ -1051,7 +1420,7 @@ export class MusicManager {
             selfMute: false,
             instaUpdateFiltersFix: true,
           });
-          player.setData?.('autoplay', Boolean(config.autoplay));
+          this.applyGuildConfigToPlayer(player, config);
           this.voiceSessions.set(player, node.sessionId);
           await player.connect();
           restored += 1;

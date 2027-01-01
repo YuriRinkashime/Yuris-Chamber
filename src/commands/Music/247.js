@@ -53,6 +53,8 @@ export default {
         voiceChannelId,
         textChannelId: interaction.channelId,
       });
+      activePlayer.setData?.('stay247', true);
+      activePlayer.stay247 = true;
       music.clearIdleTimer(interaction.guildId);
       await music.panels.refresh(interaction.client, activePlayer, updated);
 
@@ -63,6 +65,8 @@ export default {
 
     const updated = await disableStay247(interaction.client.db, interaction.guildId);
     if (player) {
+      player.setData?.('stay247', false);
+      player.stay247 = false;
       await music.panels.refresh(interaction.client, player, updated);
       if (!player.playing && !player.paused) {
         music.scheduleIdleDisconnect(interaction.guildId);

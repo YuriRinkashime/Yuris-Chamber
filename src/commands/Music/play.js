@@ -1,9 +1,10 @@
 import { InteractionContextType, SlashCommandBuilder } from 'discord.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { prepareMusicCommand, checkQueueAccess, searchNode } from '../../music/helpers.js';
-import { buildErrorCard } from '../../utils/componentsV2.js';
+import { buildErrorCard, truncateText } from '../../utils/componentsV2.js';
 import { ExpiringMap } from '../../utils/expiringMap.js';
 import { formatTrackDuration } from '../../music/controlPanel.js';
+import { logger } from '../../utils/logger.js';
 
 const suggestions = new ExpiringMap(256);
 const pending = new ExpiringMap(256);
@@ -69,34 +70,127 @@ export default {
     if (!check.ok) return interaction.editReply(buildErrorCard('Playback unavailable', check.reason, 'Check your voice channel and retry /play.'));
 
     const { music, guildMusicConfig } = check;
-    const query = interaction.options.getString('query', true).trim();
-    const player = await music.getOrCreatePlayer({
-      guildId: interaction.guildId,
-      voiceChannelId: check.voiceChannelId,
-      textChannelId: interaction.channelId,
-    });
-
-    const result = await music.searchWithFallback(player, query, interaction.user);
-    if (!result || result.loadType === 'error' || result.loadType === 'empty' || !result.tracks?.length) {
-      if (!player.queue.current && !guildMusicConfig?.stay247?.enabled) music.scheduleIdleDisconnect(player.guildId);
-      return interaction.editReply(buildErrorCard('No playable tracks', 'The audio node returned no matches.', 'Try /search with the title and artist or use a direct link.'));
+    const query = String(interaction.options.getString('query', true) || '').trim();
+    if (!query) {
+      return interaction.editReply(
+        buildErrorCard('No playable tracks', 'No tracks found for "".', 'Provide a song title, artist, or direct link.'),
+      );
     }
 
-    if (result.loadType === 'playlist') {
-      await music.enqueue(player, result.tracks, guildMusicConfig);
-      const playlistName = result.playlist?.title || result.playlist?.name || 'Playlist';
-      return interaction.editReply({
-        content: `Queued **${result.tracks.length}** tracks from **${playlistName.slice(0, 120)}**.`,
+    const existingPlayer = music.getPlayer?.(interaction.guildId) ?? null;
+    let searchTarget = existingPlayer
+      ?? (typeof music.getHealthyNodes === 'function' ? searchNode(music, interaction.guildId) : null);
+
+    let preCreatedPlayer = null;
+    if (!searchTarget && typeof music.getOrCreatePlayer === 'function') {
+      try {
+        preCreatedPlayer = await music.getOrCreatePlayer({
+          guildId: interaction.guildId,
+          voiceChannelId: check.voiceChannelId,
+          textChannelId: interaction.channelId,
+        });
+        searchTarget = preCreatedPlayer;
+      } catch (error) {
+        logger.warn(`/play could not initialize player in guild ${interaction.guildId}: ${error?.message}`);
+        return interaction.editReply(
+          buildErrorCard(
+            'Playback unavailable',
+            error?.userMessage || error?.message || 'No audio nodes are currently ready.',
+            'Try /reconnect or run /play again in a moment.',
+          ),
+        );
+      }
+    }
+
+    if (!searchTarget) {
+      return interaction.editReply(
+        buildErrorCard('Playback unavailable', 'No audio nodes are currently ready.', 'Wait a moment and retry /play.'),
+      );
+    }
+
+    let result;
+    try {
+      result = await music.searchWithFallback(searchTarget, query, interaction.user);
+    } catch (error) {
+      logger.warn(`/play search failed in guild ${interaction.guildId} for "${truncateText(query, 80)}": ${error?.message}`);
+      result = { loadType: 'error', tracks: [], exception: { message: error?.message || 'Search failed.' } };
+    }
+
+    const tracks = Array.isArray(result?.tracks)
+      ? result.tracks.filter((track) => track && typeof track === 'object')
+      : [];
+
+    if (!result || result.loadType === 'error' || result.loadType === 'empty' || tracks.length === 0) {
+      const activePlayer = existingPlayer ?? preCreatedPlayer;
+      if (activePlayer && !activePlayer.queue?.current && !guildMusicConfig?.stay247?.enabled) {
+        music.scheduleIdleDisconnect?.(activePlayer.guildId);
+      }
+      const safeQuery = truncateText(query, 80, 'your query');
+      if (result?.loadType === 'error') {
+        return interaction.editReply(
+          buildErrorCard(
+            'No playable tracks',
+            `Could not search for "${safeQuery}" right now. The audio node returned an error.`,
+            'Check the spelling, retry in a moment, or try /search with title and artist.',
+          ),
+        );
+      }
+      return interaction.editReply(
+        buildErrorCard(
+          'No playable tracks',
+          `No tracks found for "${safeQuery}".`,
+          'Check the spelling, try /search with title and artist, or use a direct link.',
+        ),
+      );
+    }
+
+    let player;
+    try {
+      player = preCreatedPlayer ?? await music.getOrCreatePlayer({
+        guildId: interaction.guildId,
+        voiceChannelId: check.voiceChannelId,
+        textChannelId: interaction.channelId,
       });
+    } catch (error) {
+      logger.warn(`/play failed to acquire player in guild ${interaction.guildId}: ${error?.message}`);
+      return interaction.editReply(
+        buildErrorCard(
+          'Playback unavailable',
+          error?.userMessage || error?.message || 'Could not connect to your voice channel.',
+          'Check your voice channel or try /reconnect, then run /play again.',
+        ),
+      );
     }
 
-    const track = result.tracks[0];
-    const wasIdle = await music.enqueue(player, track, guildMusicConfig);
+    try {
+      if (result.loadType === 'playlist') {
+        await music.enqueue(player, tracks, guildMusicConfig);
+        const playlistName = String(result.playlist?.title || result.playlist?.name || 'Playlist').slice(0, 120);
+        return interaction.editReply({
+          content: `Queued **${tracks.length}** tracks from **${playlistName}**.`,
+        });
+      }
 
-    const duration = track.info?.isStream ? 'LIVE' : formatTrackDuration(track.info?.duration);
-    const fallbackNote = result.fallbackUsed === 'scsearch' ? ' *(via SoundCloud fallback)*' : '';
-    return interaction.editReply({
-      content: `${wasIdle ? 'Playing' : 'Queued'} **${String(track.info?.title || 'Track').slice(0, 120)}** \`[${duration}]\`${fallbackNote}`,
-    });
+      const track = tracks[0];
+      const wasIdle = await music.enqueue(player, track, guildMusicConfig);
+
+      const duration = track.info?.isStream ? 'LIVE' : formatTrackDuration(track.info?.duration);
+      const fallbackNote = result.fallbackUsed === 'scsearch' ? ' *(via SoundCloud fallback)*' : '';
+      return interaction.editReply({
+        content: `${wasIdle ? 'Playing' : 'Queued'} **${String(track.info?.title || 'Track').slice(0, 120)}** \`[${duration}]\`${fallbackNote}`,
+      });
+    } catch (error) {
+      logger.warn(`/play enqueue failed in guild ${interaction.guildId}: ${error?.message}`);
+      if (!player.queue?.current && !guildMusicConfig?.stay247?.enabled) {
+        music.scheduleIdleDisconnect?.(player.guildId);
+      }
+      return interaction.editReply(
+        buildErrorCard(
+          'Playback unavailable',
+          error?.userMessage || error?.message || 'Could not start playback.',
+          'Try /reconnect or run /play again in a moment.',
+        ),
+      );
+    }
   },
 };

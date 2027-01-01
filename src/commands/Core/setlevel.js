@@ -11,6 +11,7 @@ import {
   calculateTotalXp,
   getLevelingConfig,
 } from '../../services/leveling/leveling.js';
+import { syncMemberLevelRole } from '../../services/leveling/levelRoleSyncService.js';
 
 export default {
   data: new SlashCommandBuilder()
@@ -64,10 +65,32 @@ export default {
 
     await saveUserLevelData(interaction.client, guildId, user.id, data);
 
+    const config = guild
+      ? await getLevelingConfig(interaction.client, guildId).catch(() => null)
+      : null;
+
+    let roleSync = null;
+    if (guild && config?.roleRewards && Object.keys(config.roleRewards).length > 0) {
+      try {
+        const member =
+          interaction.options.getMember?.('user')
+          ?? guild.members?.cache?.get?.(user.id)
+          ?? (typeof guild.members?.fetch === 'function'
+            ? await guild.members.fetch(user.id).catch(() => null)
+            : null);
+        if (member) {
+          roleSync = await syncMemberLevelRole(guild, member, config.roleRewards, level, {
+            reason: 'Admin /setlevel role sync',
+          });
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+
     let announced = false;
     if (announce && guild) {
       try {
-        const config = await getLevelingConfig(interaction.client, guildId);
         const channelId = config?.levelUpChannel;
         let channel = channelId
           ? guild.channels.cache.get(channelId)
@@ -102,13 +125,21 @@ export default {
       }
     }
 
+    const roleNotes = [];
+    if (roleSync?.addedRoleId) roleNotes.push(`added <@&${roleSync.addedRoleId}>`);
+    if (roleSync?.removedRoleIds?.length) {
+      roleNotes.push(`removed ${roleSync.removedRoleIds.map((id) => `<@&${id}>`).join(', ')}`);
+    }
+
     const next = getXpForLevel(level);
     return interaction.editReply({
       content:
         `Set **${user.tag}** from **${oldLevel}** → **level ${level}** ` +
         `(${xp}/${next} XP this level).\n` +
         `Total XP: **${data.totalXp}**` +
+        (roleNotes.length ? `\nLevel role synced: ${roleNotes.join(' · ')}.` : '') +
         (announced ? `\nPosted in the level-up channel.` : ''),
+      allowedMentions: { parse: [] },
     });
   },
 };
