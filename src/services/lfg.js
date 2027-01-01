@@ -19,10 +19,14 @@ export const LFG_MODES = [
   'Other Games',
 ];
 
+export function isRankedChannel(name) {
+  return /(?:^|[^a-z])(?:ranked|comp(?:etitive)?)(?:[^a-z]|$)/i.test(name);
+}
+
 export function inferLfgMode(channelName) {
   const name = String(channelName || '').toLowerCase();
-  if (name.includes('ranked') || name.includes('comp')) return 'Competitive';
-  if (name.includes('unrated')) return 'Unrated';
+  if (isRankedChannel(name)) return 'Competitive';
+  if (name.includes('unrated') || name.includes('unranked')) return 'Unrated';
   if (name.includes('swift')) return 'Swiftplay';
   if (name.includes('custom') || name.includes('scrim')) return 'Custom/Scrim';
   if (name.includes('other')) return 'Other Games';

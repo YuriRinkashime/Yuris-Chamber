@@ -4,7 +4,6 @@ import { ExpiringMap } from './expiringMap.js';
 import { logger } from './logger.js';
 
 const rateLimitStore = new ExpiringMap(8192);
-setInterval(() => rateLimitStore.sweep(), 60_000).unref();
 
 export async function checkRateLimit(key, maxAttempts = 5, windowMs = 60000) {
   try {

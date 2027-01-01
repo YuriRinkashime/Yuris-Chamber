@@ -1,6 +1,7 @@
 import { InteractionContextType, SlashCommandBuilder } from 'discord.js';
 import { prepareMusicCommand, checkMusicCommandAccess } from '../../music/helpers.js';
 import { buildQueuePayload } from '../../music/controlPanel.js';
+import { buildErrorCard } from '../../utils/componentsV2.js';
 
 export default {
   slashOnly: true,
@@ -25,11 +26,11 @@ export default {
       requireDj: false,
     });
     if (!check.ok) {
-      return interaction.editReply({ content: check.reason });
+      return interaction.editReply(buildErrorCard('Queue unavailable', check.reason, 'Use /play or /search to start playback.'));
     }
 
     const requestedPage = interaction.options.getInteger('page') ?? 1;
-    const { components, flags } = buildQueuePayload(check.player, requestedPage);
-    return interaction.editReply({ components, flags });
+    const { components, flags, allowedMentions } = buildQueuePayload(check.player, requestedPage, 10, { edit: true });
+    return interaction.editReply({ components, flags, allowedMentions });
   },
 };

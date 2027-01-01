@@ -24,6 +24,7 @@ export default async function loadEvents(client) {
             }
 
             const safeExecute = async (...args) => {
+                if (client.stopping) return;
                 try {
                     await event.execute(...args, client);
                 } catch (error) {

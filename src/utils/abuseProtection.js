@@ -32,7 +32,6 @@ const RISKY_COMMAND_NAMES = new Set([
 ]);
 
 const blockedAttemptStore = new ExpiringMap(4096);
-setInterval(() => blockedAttemptStore.sweep(), 60_000).unref();
 
 function normalizeCommandCategory(command) {
   return String(command?.category || '').trim().toLowerCase();

@@ -421,11 +421,17 @@ export function buildQueuePayload(player, requestedPage = 1, pageSize = 10, { ep
       textDisplay(queueLines.join('\n'), 3000),
       separator(),
       textDisplay(footerText, 300),
+      totalPages > 1 && new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setLabel('Prev').setStyle(ButtonStyle.Secondary)
+          .setCustomId(`music_queue_page:${Math.max(1, page - 1)}`).setDisabled(page === 1),
+        new ButtonBuilder().setLabel('Next').setStyle(ButtonStyle.Secondary)
+          .setCustomId(`music_queue_page:${Math.min(totalPages, page + 1)}`).setDisabled(page === totalPages),
+      ),
     ],
   });
 
   return {
-    ...buildV2Payload(container, { ephemeral, edit }),
+    ...buildV2Payload(container, { ephemeral, edit, allowedMentions: { parse: [] } }),
     page,
     totalPages,
   };

@@ -13,6 +13,7 @@ import { applyRankRoles, rankRoleFeedback, rankRoleList, rankRoleProblem } from 
 import { VALO_REGIONS } from '../config/env.js';
 import { RANKS } from '../config/valorant.js';
 import {
+  buildErrorCard,
   buildV2Payload,
   createContainer,
   separator,
@@ -233,12 +234,28 @@ export function linkAndSyncFromModal(interaction) {
   return withRiotAccount(interaction, 'link', { modal: true });
 }
 
-export async function withRiotAccount(i, action, { formatStats: statsFormatter = null, modal = false } = {}) {
+export function getLinkedRank(client, guildId, userId) {
+  return client.db.get(getRankLinkKey(guildId, userId));
+}
+
+function rankSnapshot(mmr) {
+  return {
+    lastRank: mmr.current.tier.name,
+    lastRR: mmr.current.rr ?? null,
+    peakRank: mmr.peak?.tier?.name ?? null,
+  };
+}
+
+export async function withRiotAccount(i, action, {
+  formatStats: statsFormatter = null, modal = false, statsUserId = null,
+} = {}) {
   if (!i.deferred) await i.deferReply({ flags: MessageFlags.Ephemeral });
   if (!i.guildId) return i.editReply({ content: 'Use this inside a server.' });
   const api = i.client.valorantApi ?? getValorantApi();
   const db = i.client.db;
-  const key = getRankLinkKey(i.guildId, i.user.id);
+  // Only read-only stats may target someone other than the caller.
+  const userId = action === 'stats' && statsUserId ? statsUserId : i.user.id;
+  const key = getRankLinkKey(i.guildId, userId);
   const run = async () => {
     if (action === 'unlink') {
       await db.delete(key);
@@ -250,6 +267,7 @@ export async function withRiotAccount(i, action, { formatStats: statsFormatter =
     const input = modal ? i.fields.getTextInputValue('riot_id')?.trim() : i.options?.getString?.('riot_id')?.trim();
     const saved = (!input || modal) ? await db.get(key) : null;
     if (action === 'link' && !input) return 'Enter a Riot ID in Name#Tag format.';
+    if (!input && !saved && userId !== i.user.id) return 'This member has no linked Riot ID.';
     if (!input && !saved) return 'Use /ranklink link first or provide a Riot ID (Name#Tag).';
     if (action === 'view') {
       return `Linked **${saved.name}#${saved.tag}** · ${saved.region} / ${saved.platform} · ${saved.lastRank ?? 'No rank yet'}`;
@@ -286,7 +304,7 @@ export async function withRiotAccount(i, action, { formatStats: statsFormatter =
     if (action === 'stats') return formatStats(api, profile, account, mmr, statsFormatter);
 
     const now = Date.now();
-    const record = { ...profile, lastRank: rank, updatedAt: now };
+    const record = { ...profile, ...rankSnapshot(mmr), updatedAt: now };
     // Persist a verified link even if Discord cannot grant the role yet.
     if (!sync) await db.set(key, record);
     const tag = `**${profile.name}#${profile.tag}**`;
@@ -314,11 +332,13 @@ export async function withRiotAccount(i, action, { formatStats: statsFormatter =
   try {
     const result = action === 'stats' ? await run() : await Mutex.runExclusive(getRankSyncKey(i.user.id), run);
     if (typeof result === 'string') {
+      if (statsUserId) return i.editReply(buildErrorCard('Stats unavailable', result, 'Use /valostats with a Riot ID to look up an account.'));
       return i.editReply({ content: result, allowedMentions: { parse: [] } });
     }
     return i.editReply(result);
   } catch (error) {
     if (!(error instanceof ValorantError)) throw error;
+    if (statsUserId) return i.editReply(buildErrorCard('Stats unavailable', error.message, 'Try /valostats again in a moment.'));
     return i.editReply({ content: error.message });
   }
 }
@@ -512,7 +532,7 @@ export async function runRankAutoSync(client, { now = Date.now() } = {}) {
 
         await client.db.set(key, {
           ...latest,
-          lastRank: rank,
+          ...rankSnapshot(mmr),
           updatedAt: now,
           lastAutoSyncedAt: now,
         });

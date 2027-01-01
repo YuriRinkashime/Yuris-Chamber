@@ -179,7 +179,9 @@ test('Linked stats, hierarchy guards, fresh role sync and persistent 15 minute c
   const sync = async () => (await ranklink.execute(interaction('sync'))).content;
   assert.match((await valostats.execute(interaction())).content, /link first/);
   await link();
-  assert.deepEqual(await client.db.get(key), { ...profile, region: 'na', platform: 'console', lastRank: rank, updatedAt: 1000 });
+  assert.deepEqual(await client.db.get(key), {
+    ...profile, region: 'na', platform: 'console', lastRank: rank, lastRR: 45, peakRank: 'Diamond 1', updatedAt: 1000,
+  });
   assert.match((await ranklink.execute(interaction('view'))).content, /Two Words#PH/);
   const statsPayload = await valostats.execute(interaction());
   assert.equal(statsPayload.flags, MessageFlags.IsComponentsV2);

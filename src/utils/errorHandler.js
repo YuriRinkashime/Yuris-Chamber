@@ -17,7 +17,9 @@
 // 5. Success/info/warning replies use successEmbed / infoEmbed / warningEmbed.
 
 import { logger } from './logger.js';
-import { buildUserErrorEmbed } from './embeds.js';
+import { USER_ERROR_TITLES } from './embeds.js';
+import { buildErrorCard } from './componentsV2.js';
+export { buildErrorCard };
 import { MessageFlags } from 'discord.js';
 import { getErrorMetadata, getDefaultErrorCodeByType, resolveErrorCode, ErrorCodes } from './errorRegistry.js';
 import { InteractionHelper } from './interactionHelper.js';
@@ -148,7 +150,7 @@ const UserMessages = {
         global_rate_limit: 'Discord is rate limiting requests. Wait a moment and try again.'
     },
     [ErrorTypes.UNKNOWN]: {
-        default: 'Something went wrong. Please try again in a moment.',
+        default: 'I couldn’t complete this request.',
         unexpected: 'An unexpected error occurred. Please try again later.',
         warn_failed: 'I could not warn that member. Check my permissions and role hierarchy, then try again.',
         kick_failed: 'I could not kick that member. Check my permissions and role hierarchy, then try again.',
@@ -228,7 +230,25 @@ function logInteractionError(error, errorType, logData) {
     }
 }
 
-async function sendErrorResponse(interaction, embed, context = {}) {
+const recoveryHints = {
+    validation: 'Check the required options in the slash command menu.',
+    user_input: 'Choose a value from the suggestions or check the format in /help.',
+    permission: 'Ask a server admin to check the channel permissions and role order.',
+    configuration: 'Ask an admin to review the server settings for this command.',
+    database: 'Check whether your change was saved before trying again.',
+    network: 'Wait a few seconds, then retry the command.',
+    discord_api: 'Reopen the command and check that the selected channel or member still exists.',
+    rate_limit: 'Wait for the cooldown to finish before trying again.',
+};
+
+function errorCard(type, detail, reference) {
+    const hint = recoveryHints[type] ?? 'Reopen the command from /help. If it keeps failing, tell a server admin.';
+    const title = type === ErrorTypes.UNKNOWN ? 'Request failed' : USER_ERROR_TITLES[type];
+    return buildErrorCard(title, detail,
+        reference ? `${hint} · Ref: ${reference}` : hint);
+}
+
+async function sendErrorResponse(interaction, errorMessage, context = {}) {
     try {
         if (!interaction || !interaction.id) {
             logger.warn('Interaction was null or invalid when handling error', {
@@ -258,8 +278,6 @@ async function sendErrorResponse(interaction, embed, context = {}) {
             return false;
         }
 
-        const errorMessage = { embeds: [embed] };
-
         if (interaction._isPrefixCommand) {
             if (coordinator?.hasResponded()) {
                 await coordinator.edit(errorMessage);
@@ -274,12 +292,12 @@ async function sendErrorResponse(interaction, embed, context = {}) {
         // deferUpdate targets the source panel. Only deferReply sets ephemeral to a boolean.
         if (interaction.replied || (interaction.deferred && interaction.message && interaction.ephemeral == null)) {
             // A visible reply already exists; don't overwrite it — follow up ephemerally.
-            await interaction.followUp({ ...errorMessage, flags: MessageFlags.Ephemeral });
+            await interaction.followUp({ ...errorMessage, flags: errorMessage.flags | MessageFlags.Ephemeral });
         } else if (interaction.deferred) {
             await interaction.editReply(errorMessage);
         } else {
             if (useEphemeral) {
-                errorMessage.flags = MessageFlags.Ephemeral;
+                errorMessage.flags |= MessageFlags.Ephemeral;
             }
             await interaction.reply(errorMessage);
         }
@@ -337,8 +355,7 @@ export async function replyUserError(interaction, {
 
     logInteractionError(syntheticError, errorType, logData);
 
-    const embed = buildUserErrorEmbed(errorType, userMessage);
-    return sendErrorResponse(interaction, embed, { ...context, traceId, ephemeral, subtype });
+    return sendErrorResponse(interaction, errorCard(errorType, userMessage), { ...context, traceId, ephemeral, subtype });
 }
 
 const USER_ERROR_TYPES = new Set([
@@ -362,12 +379,8 @@ export async function handleInteractionError(interaction, error, context = {}) {
 
     // System errors get a reference code so users can report them and we can grep logs.
     const isUserError = USER_ERROR_TYPES.has(errorType) || error?.context?.expected === true;
-    const description = isUserError
-        ? userMessage
-        : `${userMessage}\n\n-# Ref: \`${buildErrorReference(resolvedErrorCode, traceId)}\``;
-
-    const embed = buildUserErrorEmbed(errorType, description);
-    await sendErrorResponse(interaction, embed, { ...context, traceId });
+    const reference = isUserError ? null : buildErrorReference(resolvedErrorCode, traceId);
+    await sendErrorResponse(interaction, errorCard(errorType, userMessage, reference), { ...context, traceId });
 }
 
 /**

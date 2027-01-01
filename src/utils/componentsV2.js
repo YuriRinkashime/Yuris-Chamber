@@ -443,6 +443,20 @@ export function buildV2Payload(container, { ephemeral = false, edit = false, all
   return payload;
 }
 
+export function buildErrorCard(title, detail, hint, { ephemeral = false } = {}) {
+  const safe = (value, limit, fallback) => {
+    if (typeof value !== 'string' || /\n\s*at\s+/.test(value)) return fallback;
+    return truncateText(value, limit, fallback);
+  };
+  return buildV2Payload(createContainer({
+    accentColor: 'danger',
+    components: [
+      textDisplay('### ' + safe(title, 80, 'Request failed') + '\n' + safe(detail, 600, 'The request could not be completed.')),
+      textDisplay('-# ' + safe(hint, 240, 'Run the command again from /help.')),
+    ],
+  }), { ephemeral, allowedMentions: { parse: [] } });
+}
+
 /**
  * Detect Discord API errors caused by trying to edit a legacy (pre-V2) message
  * with Components V2 flags or vice versa.

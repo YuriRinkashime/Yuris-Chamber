@@ -19,7 +19,9 @@ export const IDLE_DISCONNECT_MS = 3 * 60 * 1000;
 export const BASE_RECONNECT_DELAY_MS = 5_000;
 export const MAX_RECONNECT_DELAY_MS = 300_000;
 const RETRY_MULTIPLIERS = [1, 3, 9, 24, 60];
-const DNS_THRESHOLD = 3;
+const FAILURE_THRESHOLD = 3;
+const QUARANTINE_MS = 20 * 60_000;
+const CONNECTION_FAILURE = /\b(ENOTFOUND|ECONNREFUSED|ETIMEDOUT)\b/;
 const MAX_DYNAMIC_NODES = 16;
 const MAX_RESPONSE_BYTES = 64 * 1024;
 
@@ -733,20 +735,18 @@ export class MusicManager {
     if (this.shuttingDown) return;
     const id = node?.id || node?.options?.id;
     const now = Date.now();
-    const dns = this.dnsFailures.get(id) ?? { count: 0, logAfter: 0, until: 0 };
-    if (dns.until > now) return;
-    const isDnsError = error?.code === 'ENOTFOUND' || error?.cause?.code === 'ENOTFOUND'
-      || /\bENOTFOUND\b/.test(error?.message);
-    if (id && isDnsError) {
-      dns.count++;
-      if (dns.count >= DNS_THRESHOLD) {
-        dns.until = now + MAX_RECONNECT_DELAY_MS;
+    const failure = this.dnsFailures.get(id) ?? { count: 0, until: 0 };
+    if (failure.until > now) return;
+    const code = [error?.code, error?.cause?.code, error?.message, error?.cause?.message]
+      .map(value => CONNECTION_FAILURE.exec(value)?.[1]).find(Boolean);
+    if (id && code) {
+      failure.count++;
+      this.dnsFailures.set(id, failure);
+      // A failed probe after quarantine continues the streak until a successful connect.
+      if (failure.count >= FAILURE_THRESHOLD) {
+        failure.until = now + QUARANTINE_MS;
         this.clearReconnectTimer(id);
-      }
-      this.dnsFailures.set(id, dns);
-      if (now >= dns.logAfter) {
-        logger.warn(`Lavalink node ${id}: ENOTFOUND. Repeated DNS failures trigger a five-minute quarantine.`);
-        dns.logAfter = now + MAX_RECONNECT_DELAY_MS;
+        logger.warn(`Lavalink node ${id}: ${failure.count} consecutive connection failures (${code}). Quarantined for 20 minutes.`);
       }
       this.scheduleNodeReconnect(node);
     } else {
@@ -823,7 +823,8 @@ export class MusicManager {
     const nm = this.lavalink?.nodeManager;
     if (!nm) return [];
     return nm.leastUsedNodes('players').filter(node =>
-      node.connected && node.info && node.sessionId && !this.awaitingSession.has(node));
+      node.connected && node.info && node.sessionId && !this.awaitingSession.has(node)
+      && !(this.dnsFailures.get(node.id)?.until > Date.now()));
   }
 
   getPlayer(guildId) {
@@ -893,7 +894,7 @@ export class MusicManager {
    * Direct multi-source URLs (YouTube, Spotify, SoundCloud, Apple Music, Deezer)
    * are resolved natively by the Lavalink v4 node.
    */
-  async searchWithFallback(player, rawQuery, requester) {
+  async searchWithFallback(player, rawQuery, requester, { deadline } = {}) {
     const trimmed = String(rawQuery || '').trim();
     if (!trimmed) {
       return { loadType: 'empty', tracks: [], playlist: null, exception: null, fallbackUsed: null };
@@ -929,7 +930,9 @@ export class MusicManager {
       primaryError = error?.message || String(error);
     }
 
-    logger.warn(`Primary search (${primarySource}) failed for "${cleanQuery}" (${primaryError}); retrying via scsearch`);
+    // Do not start a fallback lookup or log partial input after autocomplete expires.
+    if (this.shuttingDown || Date.now() >= deadline) return { loadType: 'empty', tracks: [] };
+    if (!deadline) logger.warn(`Primary search (${primarySource}) failed for "${cleanQuery}" (${primaryError}); retrying via scsearch`);
 
     try {
       const fallbackResult = await player.search({ query: cleanQuery, source: 'scsearch' }, requester);

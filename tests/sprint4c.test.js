@@ -353,7 +353,7 @@ test('Sprint 4C | all 7 upgraded panels serialize cleanly with V2 limits, accent
     user: { username: 'Yuri', displayAvatarURL: () => 'https://cdn.discordapp.com/avatars/1/abc.png' },
   };
   await loadCommands(helpClient);
-  assert.equal(helpClient.commands.size, 65);
+  assert.equal(helpClient.commands.size, 67);
   helpClient.application = {
     commands: { fetch: async () => [...helpClient.commands.keys()].map((name) => ({ name, id: '123456789012345678' })) },
   };
@@ -603,7 +603,7 @@ test('Sprint 4C | interactions.js + interactionCreate.js route Music, LFG, Help,
   const failed = await click('first:1', last);
   client.db = originalDb;
   assert.deepEqual(failed.map(([method]) => method), ['deferUpdate', 'followUp']);
-  assert.equal(failed[1][1].flags, MessageFlags.Ephemeral);
+  assert.equal(failed[1][1].flags, MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral);
 
   // D. Help select menu -> pagination next -> back -> bug report via interactionCreate
   const helpSelect = makeDispatchInteraction({

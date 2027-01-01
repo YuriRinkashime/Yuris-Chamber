@@ -34,8 +34,13 @@ function cancelCleanup(id) {
   timers.delete(id);
 }
 
+export function stopTempVcTimers() {
+  for (const id of timers.keys()) cancelCleanup(id);
+}
+
 // Re-read ownership and live membership after the grace period, even on startup.
 function scheduleCleanup(client, guild, id, retry = true, deleted = false) {
+  if (client.stopping) return;
   cancelCleanup(id);
   const timer = setTimeout(() => {
     withGuild(guild, async () => {

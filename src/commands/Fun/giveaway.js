@@ -14,7 +14,6 @@ import {
 } from 'discord.js';
 
 const drafts = new ExpiringMap(256);
-setInterval(() => drafts.sweep(), 60_000).unref();
 
 export function consumeDraft(interaction) {
   const token = interaction.customId.split(':')[1];

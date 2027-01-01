@@ -23,6 +23,7 @@ export default {
   once: false,
 
   async execute(member) {
+    if (member.user?.bot) return;
     try {
       const { guild, user } = member;
       const welcomeConfig = await getWelcomeConfig(member.client, guild.id).catch((e) => {

@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { envFlag } from '../../config/env.js';
 import { MemoryStorage } from '../memoryStorage.js';
 import { mongoDb } from './mongoDb.js';
@@ -37,11 +38,15 @@ class DatabaseWrapper {
       return;
     }
 
+    const controller = new AbortController();
+    this.startup = controller;
     let lastErr = null;
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
         logger.info(`Connecting to MongoDB (attempt ${attempt}/3)...`);
-        const ok = await mongoDb.connect();
+        this.connecting = mongoDb.connect();
+        const ok = await this.connecting;
+        if (controller.signal.aborted) return;
         if (ok) {
           this.db = mongoDb;
           this.connectionType = 'mongodb';
@@ -53,10 +58,12 @@ class DatabaseWrapper {
         }
         lastErr = new Error('mongoDb.connect returned false');
       } catch (error) {
+        if (controller.signal.aborted) return;
         lastErr = error;
         logger.warn(`Mongo attempt ${attempt} failed:`, error.message);
       }
-      await new Promise((r) => setTimeout(r, 1500 * attempt));
+      if (attempt < 3) await delay(1500 * attempt, null, { signal: controller.signal }).catch(() => {});
+      if (controller.signal.aborted) return;
     }
 
     // Do NOT fall back to memory — that resets levels every restart
@@ -66,6 +73,8 @@ class DatabaseWrapper {
   }
 
   async close() {
+    this.startup?.abort();
+    await this.connecting?.catch(() => {});
     const store = this.db ?? mongoDb;
     this.db = null;
     this.initialized = false;
@@ -73,6 +82,11 @@ class DatabaseWrapper {
     this.useFallback = false;
     this.degradedReason = null;
     await store.close?.();
+  }
+
+  requireStore() {
+    if (!this.isAvailable()) throw new Error('Database unavailable');
+    return this.db;
   }
 
   async set(key, value, ttl = null) {
@@ -83,34 +97,34 @@ class DatabaseWrapper {
         errorCode: 'VALIDATION_FAILED',
       });
     }
-    return this.db.set(key, value, ttl);
+    return this.requireStore().set(key, value, ttl);
   }
 
   async get(key, defaultValue = null) {
-    if (!this.isAvailable()) throw new Error('Database unavailable for read');
-    return this.db.get(key, defaultValue);
+    return this.requireStore().get(key, defaultValue);
   }
 
   async updateAtomic(key, transform) {
-    return this.db.updateAtomic(key, transform);
+    return this.requireStore().updateAtomic(key, transform);
   }
 
   async delete(key) {
-    return this.db.delete(key);
+    return this.requireStore().delete(key);
   }
 
   async list(prefix) {
-    return this.db.list(prefix);
+    return this.requireStore().list(prefix);
   }
 
   async exists(key) {
-    if (this.db.exists) return this.db.exists(key);
-    const value = await this.db.get(key);
+    const store = this.requireStore();
+    if (store.exists) return store.exists(key);
+    const value = await store.get(key);
     return value !== null && value !== undefined;
   }
 
   async increment(key, amount = 1) {
-    return this.db.increment(key, amount);
+    return this.requireStore().increment(key, amount);
   }
 
   async decrement(key, amount = 1) {

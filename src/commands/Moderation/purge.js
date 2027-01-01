@@ -3,6 +3,7 @@ import { SlashCommandBuilder, PermissionFlagsBits, PermissionsBitField, ChannelT
 import { createEmbed, successEmbed } from '../../utils/embeds.js';
 import { logEvent } from '../../utils/moderation.js';
 import { logger } from '../../utils/logger.js';
+import { scheduleTask } from '../../utils/taskTimers.js';
 import { getColor } from '../../config/bot.js';
 
 import { InteractionHelper } from '../../utils/interactionHelper.js';
@@ -73,7 +74,7 @@ export default {
         flags: MessageFlags.Ephemeral,
       });
 
-      setTimeout(() => {
+      scheduleTask(interaction.client, () => {
         interaction.deleteReply().catch(err => 
           logger.debug('Failed to auto-delete purge response:', err)
         );

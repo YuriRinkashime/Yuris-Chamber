@@ -1,6 +1,7 @@
-import { SlashCommandBuilder, EmbedBuilder, MessageFlags } from 'discord.js';
+import { SlashCommandBuilder, EmbedBuilder } from 'discord.js';
+import { buildErrorCard } from '../../utils/componentsV2.js';
 import {
-  AGENTS, AGENTS_BY_ROLE, BENCHED_MAPS, COMP_MAPS, MAPS, ROTATION, WEAPONS, choices, pick, shuffle,
+  AGENTS, AGENT_KITS, AGENTS_BY_ROLE, BENCHED_MAPS, COMP_MAPS, MAPS, MAP_GUIDES, ROTATION, WEAPONS, choices, pick, shuffle,
 } from '../../config/valorant.js';
 
 const weapons = Object.keys(WEAPONS);
@@ -35,6 +36,7 @@ export default {
     };
 
     if (sub === 'pool') {
+      embed.addFields({ name: 'Active map callouts', value: COMP_MAPS.map(map => `**${map}** · ${MAP_GUIDES[map]}`).join('\n') });
       return show(`Competitive map pool · ${ROTATION}`,
         `**Active (${COMP_MAPS.length})**\n${COMP_MAPS.join(' · ')}\n\n**Out of rotation (${BENCHED_MAPS.length})**\n${BENCHED_MAPS.join(' · ')}`);
     }
@@ -47,9 +49,26 @@ export default {
     const items = { agent: AGENTS, map: MAPS, weapon: weapons }[sub];
     const query = interaction.options.getString(sub);
     const name = query ? items.find(item => normalize(item) === normalize(query)) : pick(items);
-    if (!name) return interaction.reply({ content: `Unknown ${sub}. Choose one from the list.`, flags: MessageFlags.Ephemeral });
-    if (sub === 'agent') return show(`${name} · Patch 13.09`, roles.find(role => AGENTS_BY_ROLE[role].includes(name)));
-    if (sub === 'map') return show(`${name} · ${ROTATION}`, COMP_MAPS.includes(name) ? 'Active competitive pool' : 'Out of rotation');
-    return show(name, WEAPONS[name]);
+    if (!name) return interaction.reply(buildErrorCard('Unknown selection', `No matching ${sub}.`, 'Choose one from the list.', { ephemeral: true }));
+    if (sub === 'agent') {
+      const kit = AGENT_KITS[name];
+      embed.addFields(
+        { name: 'Signature', value: kit.signature },
+        { name: 'Ultimate', value: kit.ultimate },
+        { name: 'Abilities', value: kit.abilities },
+      );
+      return show(`${name} · ${ROTATION}`, roles.find(role => AGENTS_BY_ROLE[role].includes(name)));
+    }
+    if (sub === 'map') {
+      const status = COMP_MAPS.includes(name) ? 'Active competitive pool' : 'Out of rotation';
+      return show(`${name} · ${ROTATION}`, `**${status}**\n${MAP_GUIDES[name]}`);
+    }
+    if (WEAPONS[name] === 'Melee') return show(name, 'Melee · Free · Primary slash or secondary stab');
+    const { category, credits, mode, magazine, range, damage } = WEAPONS[name];
+    const pellet = category === 'Shotgun' || name === 'Shorty' ? ' per pellet' : '';
+    return show(`${name} · ${ROTATION}`, [
+      `${category} · ${credits.toLocaleString('en-US')}cr · ${mode} · ${magazine}-round magazine`,
+      `**Damage${pellet} (0–${range} m)**\n${damage.head} head / ${damage.body} body / ${damage.leg} leg`,
+    ].join('\n\n'));
   },
 };

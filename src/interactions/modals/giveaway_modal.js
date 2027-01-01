@@ -7,6 +7,7 @@ import {
   MessageFlags,
 } from 'discord.js';
 import { logger } from '../../utils/logger.js';
+import { scheduleTask } from '../../utils/taskTimers.js';
 import { parseDuration, endSimpleGiveaway, consumeDraft } from '../../commands/Fun/giveaway.js';
 
 export default {
@@ -131,10 +132,10 @@ ${reqLines.join('\n')}` : '\n_No special requirements_') +
     // Longer durations are handled by the scanner without retaining a timer.
     const wait = endsAt - Date.now();
     if (wait <= 2_147_483_647) {
-      setTimeout(() => {
+      scheduleTask(client, () => {
         endSimpleGiveaway(client, giveawayId, true)
           .catch(error => logger.warn('Giveaway timer failed', { code: error.code }));
-      }, Math.max(0, wait)).unref();
+      }, Math.max(0, wait));
     }
 
     return interaction.editReply({ content: `✅ Giveaway posted in ${channel}.` });

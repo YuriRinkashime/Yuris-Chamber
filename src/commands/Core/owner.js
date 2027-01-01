@@ -73,7 +73,7 @@ export default {
       diagnostics.sort((a, b) => Number(b.quarantined) - Number(a.quarantined));
       for (const node of diagnostics.slice(0, 25)) {
         const lines = [
-          ...(node.quarantined ? [`DNS retry <t:${Math.ceil(node.quarantineUntil / 1000)}:R> · Set reconnect to true to retry now.`] : []),
+          ...(node.quarantined ? [`Automatic retry <t:${Math.ceil(node.quarantineUntil / 1000)}:R> · Set reconnect to true to retry now.`] : []),
           `State: **${node.connected ? 'Online' : node.state}** (${node.secure ? 'TLS' : 'WS'} \`${node.host}:${node.port}\`)`,
           `Ping: \`${node.ping >= 0 ? `${node.ping} ms` : 'n/a'}\` · Players: \`${node.playingPlayers}/${node.players}\``,
           `CPU: \`${node.cpuLoad}%\` · RAM: \`${node.memoryUsedMb} MB\` · Version: \`${node.version}\``,
