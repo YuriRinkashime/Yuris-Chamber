@@ -1,4 +1,4 @@
-import { PermissionFlagsBits } from 'discord.js';
+import { canManageServer } from '../utils/permissionGuard.js';
 import { getCrosshairKey } from '../utils/database/keys.js';
 import { getValorantApi } from './valorantApi.js';
 
@@ -7,7 +7,7 @@ export function validCrosshair(code) {
     /^0;[PsASpc](?:;(?:[01]?[a-zA-Z]|[\da-fA-F]{8}|-?\d+(?:\.\d+)?)){2,}$/.test(code);
 }
 
-const canEdit = (i, scope) => scope === 'personal' || i.memberPermissions.has(PermissionFlagsBits.ManageGuild);
+const canEdit = (i, scope) => scope === 'personal' || canManageServer(i);
 const key = (i, scope) => getCrosshairKey(i.guildId, i.user.id, scope);
 const read = (i, scope) => i.client.db.get(key(i, scope), []);
 const matches = (entry, name) => entry.name.toLowerCase() === name.toLowerCase();

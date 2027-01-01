@@ -1,5 +1,5 @@
 import { EmbedBuilder, InteractionContextType, MessageFlags, SlashCommandBuilder } from 'discord.js';
-import { isOwner } from '../../config/bot.js';
+import { isCommandOwner as isOwner } from '../../config/bot.js';
 import { disableCommand, enableCommand, isProtectedCommand } from '../../services/commandAccessService.js';
 import { saveRuntimeSettings } from '../../services/runtimeSettings.js';
 
@@ -8,6 +8,7 @@ const enabledOption = option => option.setName('enabled').setDescription('Enable
 export default {
   slashOnly: true,
   data: new SlashCommandBuilder()
+    .setDefaultMemberPermissions(0n)
     .setName('owner')
     .setDescription('Manage the bot as an owner')
     .setContexts(InteractionContextType.Guild)

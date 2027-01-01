@@ -1,3 +1,4 @@
+import { isServerAdmin, denyAdmin } from '../../utils/permissionGuard.js';
 import {
   SlashCommandBuilder,
   PermissionFlagsBits,
@@ -42,11 +43,12 @@ export default {
           { name: 'Random / 50-50 gamble among tied', value: 'random' },
         ),
     )
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages),
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
   category: 'utility',
 
   async execute(interaction) {
+    if (!isServerAdmin(interaction)) return denyAdmin(interaction);
     const channel =
       interaction.options.getChannel('channel') || interaction.channel;
     const showVotes = interaction.options.getBoolean('show_votes') || false;

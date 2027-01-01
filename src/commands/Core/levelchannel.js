@@ -1,3 +1,4 @@
+import { isServerAdmin, denyAdmin } from '../../utils/permissionGuard.js';
 import {
   SlashCommandBuilder,
   PermissionFlagsBits,
@@ -25,6 +26,7 @@ export default {
   category: 'core',
 
   async execute(interaction) {
+    if (!isServerAdmin(interaction)) return denyAdmin(interaction);
     const channel = interaction.options.getChannel('channel', true);
     const config = await getLevelingConfig(interaction.client, interaction.guildId);
 

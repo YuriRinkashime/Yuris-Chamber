@@ -1,5 +1,6 @@
 import { Mutex } from '../utils/mutex.js';
-import { getBotOwners, isOwner } from '../config/bot.js';
+import { isServerAdmin } from '../utils/permissionGuard.js';
+import { getBotOwners } from '../config/bot.js';
 import {
   EmbedBuilder,
   ActionRowBuilder,
@@ -450,14 +451,8 @@ export async function purgePollIfMessageMissing(client, poll) {
 
 
 /** Check if member can manage this poll */
-export function canManagePoll(interaction, poll) {
-  if (!interaction?.user?.id) return false;
-  if (isOwner(interaction.user.id)) return true;
-  if (poll?.createdBy && poll.createdBy === interaction.user.id) return true;
-  try {
-    if (interaction.memberPermissions?.has?.('ManageMessages')) return true;
-  } catch (_) {}
-  return false;
+export function canManagePoll(interaction) {
+  return isServerAdmin(interaction);
 }
 
 /** Apply edits from the Discord modal */

@@ -8,7 +8,8 @@ import {
   TextInputBuilder,
   TextInputStyle,
 } from 'discord.js';
-import { isOwner } from '../config/bot.js';
+import { canManageServer } from '../utils/permissionGuard.js';
+import { applyRankRoles, rankRoleFeedback, rankRoleList, rankRoleProblem } from './rankRoles.js';
 import { VALO_REGIONS } from '../config/env.js';
 import { RANKS } from '../config/valorant.js';
 import {
@@ -22,10 +23,13 @@ import {
   getRankLinkKey,
   getRankLinkPrefix,
   getRankSyncKey,
+  getRankRolesKey,
 } from '../utils/database/keys.js';
 import { logger } from '../utils/logger.js';
 import { Mutex } from '../utils/mutex.js';
 import { getValorantApi, summarizeStoredMatches, ValorantError } from './valorantApi.js';
+
+export { canManageRank } from './rankRoles.js';
 
 export const RANK_SYNC_COOLDOWN_MS = 15 * 60_000;
 export const RANK_AUTOSYNC_BATCH_LIMIT = 4;
@@ -50,19 +54,7 @@ export function riotOptions(builder, required) {
     .addStringOption(o => o.setName('platform').setDescription('Platform').addChoices(...choices(['pc', 'console'])));
 }
 
-export function hasRankLinkAdminAccess(interaction) {
-  const userId = interaction?.user?.id;
-  if (isOwner(userId)) return true;
-  if (interaction?.guild?.ownerId && interaction.guild.ownerId === userId) return true;
-  const memberPerms = interaction?.member?.permissions;
-  const interactionPerms = interaction?.memberPermissions;
-  return Boolean(
-    memberPerms?.has?.(P.Administrator)
-    || memberPerms?.has?.(P.ManageGuild)
-    || interactionPerms?.has?.(P.Administrator)
-    || interactionPerms?.has?.(P.ManageGuild),
-  );
-}
+export const hasRankLinkAdminAccess = canManageServer;
 
 export function buildRankHubPayload({ edit = false } = {}) {
   const buttons = new ActionRowBuilder().addComponents(
@@ -216,88 +208,34 @@ export async function configureRankAutoSync(interaction) {
   });
 }
 
-export async function linkAndSyncFromModal(interaction) {
-  if (!interaction.deferred) {
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+export async function configureRankRole(i, action) {
+  if (!i.deferred) await i.deferReply({ flags: MessageFlags.Ephemeral });
+  const reply = content => i.editReply({ content, allowedMentions: { parse: [] } });
+  if (!i.guildId || !hasRankLinkAdminAccess(i)) return reply('Manage Server or Administrator permission is required.');
+  if (action === 'roles') return reply(await rankRoleList(i.client, i.guild));
+
+  const tier = i.options.getString('tier', true);
+  const role = i.options.getRole('role', true);
+  if (!RANKS.includes(tier) || !role || role.id === i.guildId) return reply('Choose a valid tier and rank role.');
+  const blocked = rankRoleProblem(i.guild.members.me, role);
+  if (blocked) return reply(blocked);
+  if (i.member?.roles?.highest && i.guild.ownerId !== i.user.id && role.position >= i.member.roles.highest.position) {
+    return reply('Choose a rank role below your highest role.');
   }
-  if (!interaction.guildId) {
-    return interaction.editReply({ content: 'Use this inside a server.' });
-  }
-
-  const api = interaction.client.valorantApi ?? getValorantApi();
-  const db = interaction.client.db;
-  const key = getRankLinkKey(interaction.guildId, interaction.user.id);
-
-  const rawRiotId = interaction.fields.getTextInputValue('riot_id')?.trim() ?? '';
-  const rawRegion = interaction.fields.getTextInputValue('region')?.trim().toLowerCase() ?? '';
-
-  if (!api.configured) {
-    return interaction.editReply({
-      content: 'Live VALORANT stats are unavailable. Ask an admin to configure HENRIK_API_KEY.',
-    });
-  }
-
-  const match = rawRiotId.match(RIOT_ID_PATTERN);
-  if (!match) {
-    return interaction.editReply({ content: 'Enter a Riot ID in Name#Tag format.' });
-  }
-
-  if (rawRegion && !VALO_REGIONS.includes(rawRegion)) {
-    return interaction.editReply({
-      content: `Invalid region \`${rawRegion}\`. Choose one of: ${VALO_REGIONS.join(', ')}.`,
-    });
-  }
-
-  const run = async () => {
-    const existing = await db.get(key);
-    const profile = {
-      name: match[1].trim(),
-      tag: match[2],
-      region: rawRegion || existing?.region || api.region || 'ap',
-      platform: existing?.platform || 'pc',
-    };
-
-    const account = await api.account(profile, true);
-    if (!account?.puuid) {
-      return 'Could not verify this Riot ID. Double-check your Name#Tag and try again.';
-    }
-    profile.puuid = account.puuid;
-
-    const mmr = await api.mmr(profile, true);
-    const rank = mmr.current?.tier?.name;
-    if (typeof rank !== 'string' || !rank || (mmr.puuid && mmr.puuid !== profile.puuid)) {
-      return 'No matching rank data is available.';
-    }
-
-    const now = Date.now();
-    const syncOutcome = await applyRankRoles(interaction, rank);
-    if (syncOutcome.problem) {
-      await db.set(key, { ...profile, lastRank: rank, updatedAt: now });
-      return `Linked **${profile.name}#${profile.tag}** · ${rank}, but could not sync your role: ${syncOutcome.problem}`;
-    }
-
-    await db.set(getRankSyncKey(interaction.user.id), now + RANK_SYNC_COOLDOWN_MS);
-    await db.set(key, {
-      ...profile,
-      lastRank: rank,
-      updatedAt: now,
-      lastSyncedAt: now,
-      lastAutoSyncedAt: now,
-    });
-    return `✅ Linked & synced **${profile.name}#${profile.tag}** · **${rank}**!`;
-  };
-
-  try {
-    const result = await Mutex.runExclusive(getRankSyncKey(interaction.user.id), run);
-    return interaction.editReply({ content: result, allowedMentions: { parse: [] } });
-  } catch (error) {
-    if (!(error instanceof ValorantError)) throw error;
-    return interaction.editReply({ content: error.message, allowedMentions: { parse: [] } });
-  }
+  const saved = await i.client.db.updateAtomic(getRankRolesKey(i.guildId), current => {
+    if (Object.entries(current ?? {}).some(([name, id]) => name !== tier && id === role.id)) return;
+    return { ...current, [tier]: role.id };
+  });
+  return reply(saved ? `**${tier}** now uses <@&${role.id}>.` : 'That role is already mapped to a different tier.');
 }
 
-export async function withRiotAccount(i, action, { formatStats: statsFormatter = null } = {}) {
+export function linkAndSyncFromModal(interaction) {
+  return withRiotAccount(interaction, 'link', { modal: true });
+}
+
+export async function withRiotAccount(i, action, { formatStats: statsFormatter = null, modal = false } = {}) {
   if (!i.deferred) await i.deferReply({ flags: MessageFlags.Ephemeral });
+  if (!i.guildId) return i.editReply({ content: 'Use this inside a server.' });
   const api = i.client.valorantApi ?? getValorantApi();
   const db = i.client.db;
   const key = getRankLinkKey(i.guildId, i.user.id);
@@ -309,18 +247,21 @@ export async function withRiotAccount(i, action, { formatStats: statsFormatter =
     if (action !== 'view' && !api.configured) {
       return 'Live VALORANT stats are unavailable. Ask an admin to configure HENRIK_API_KEY.';
     }
-    const input = i.options?.getString?.('riot_id')?.trim();
-    const saved = input ? null : await db.get(key);
+    const input = modal ? i.fields.getTextInputValue('riot_id')?.trim() : i.options?.getString?.('riot_id')?.trim();
+    const saved = (!input || modal) ? await db.get(key) : null;
+    if (action === 'link' && !input) return 'Enter a Riot ID in Name#Tag format.';
     if (!input && !saved) return 'Use /ranklink link first or provide a Riot ID (Name#Tag).';
     if (action === 'view') {
       return `Linked **${saved.name}#${saved.tag}** · ${saved.region} / ${saved.platform} · ${saved.lastRank ?? 'No rank yet'}`;
     }
     const match = input?.match(RIOT_ID_PATTERN);
     if (input && !match) return 'Enter a Riot ID in Name#Tag format.';
+    const region = modal ? i.fields.getTextInputValue('region')?.trim().toLowerCase() : i.options?.getString?.('region');
+    if (region && !VALO_REGIONS.includes(region)) return `Invalid region. Choose one of ${VALO_REGIONS.join(', ')}.`;
     const profile = {
       name: match ? match[1].trim() : saved.name,
       tag: match ? match[2] : saved.tag,
-      region: i.options?.getString?.('region') ?? saved?.region ?? api.region,
+      region: region || saved?.region || api.region || 'ap',
       platform: i.options?.getString?.('platform') ?? saved?.platform ?? 'pc',
     };
     const sync = action === 'sync';
@@ -331,28 +272,43 @@ export async function withRiotAccount(i, action, { formatStats: statsFormatter =
         return `Rank sync is on cooldown. Try again <t:${Math.ceil(until / 1000)}:R>.`;
       }
     }
-    const account = await api.account(profile, sync);
-    if (!account.puuid || (saved && saved.puuid !== account.puuid)) {
+    const fresh = sync || action === 'link';
+    const account = await api.account(profile, fresh);
+    if (!account?.puuid || (!input && saved && saved.puuid !== account.puuid)) {
       return 'This Riot ID no longer matches the linked account. Please link it again.';
     }
     profile.puuid = account.puuid;
-    const mmr = await api.mmr(profile, sync);
-    const rank = mmr.current?.tier?.name;
+    const mmr = await api.mmr(profile, fresh);
+    const rank = mmr?.current?.tier?.name;
     if (typeof rank !== 'string' || !rank || (mmr.puuid && mmr.puuid !== profile.puuid)) {
       return 'No matching rank data is available.';
     }
     if (action === 'stats') return formatStats(api, profile, account, mmr, statsFormatter);
+
     const now = Date.now();
-    if (sync) {
-      const problem = await syncRoles(i, rank);
-      if (problem) return problem;
-      await db.set(cooldown, now + RANK_SYNC_COOLDOWN_MS);
+    const record = { ...profile, lastRank: rank, updatedAt: now };
+    // Persist a verified link even if Discord cannot grant the role yet.
+    if (!sync) await db.set(key, record);
+    const tag = `**${profile.name}#${profile.tag}**`;
+    const details = `${rank} · ${mmr.current.rr ?? '—'} RR`;
+    let outcome;
+    try {
+      outcome = await applyRankRoles(i, rank);
+    } catch (error) {
+      if (Number(error.code) !== 50013) throw error;
+      outcome = { problem: 'Discord denied the role edit. Check Manage Roles and bot role hierarchy.' };
     }
-    const record = sync
-      ? { ...profile, lastRank: rank, updatedAt: now, lastSyncedAt: now, lastAutoSyncedAt: now }
-      : { ...profile, lastRank: rank, updatedAt: now };
-    await db.set(key, record);
-    return `${sync ? 'Synced' : 'Linked'} **${profile.name}#${profile.tag}** · ${rank}${sync ? '' : '. Use /ranklink sync to update your role.'}`;
+    const feedback = rankRoleFeedback(outcome);
+    if (outcome.problem) return `${sync ? 'Sync failed for' : 'Linked'} ${tag} · ${details}. ${feedback}`;
+    // Preserve the immediate first manual refresh after slash linking.
+    if (sync || modal) {
+      await db.set(key, { ...record, lastSyncedAt: now, lastAutoSyncedAt: now });
+      await db.set(cooldown, now + RANK_SYNC_COOLDOWN_MS);
+    } else {
+      await db.set(key, { ...record, lastAutoSyncedAt: now });
+    }
+    if (modal) return `✅ Linked & synced ${tag} · **${rank}** · ${mmr.current.rr ?? '—'} RR. ${feedback}`;
+    return `${sync ? 'Synced' : 'Linked'} ${tag} · ${details}. ${feedback}`;
   };
 
   try {
@@ -365,46 +321,6 @@ export async function withRiotAccount(i, action, { formatStats: statsFormatter =
     if (!(error instanceof ValorantError)) throw error;
     return i.editReply({ content: error.message });
   }
-}
-
-export function canManageRank(me, role) {
-  return role && !role.managed && role.position < me.roles.highest.position &&
-    !role.permissions?.any([P.Administrator, P.ManageRoles, P.ManageGuild, P.ManageChannels,
-      P.ModerateMembers, P.BanMembers, P.KickMembers, P.ManageMessages, P.ManageWebhooks]);
-}
-
-async function applyRankRoles({ guild, member }, rank) {
-  const name = RANKS.find(r => r === rank.replace(/ [123]$/, ''));
-  const targets = [...guild.roles.cache.values()].filter(r => name && r.name === name);
-  if (targets.length !== 1) {
-    return { ok: false, changed: false, problem: 'No unique matching rank role. Ask an admin to check /setroles.' };
-  }
-  const [target] = targets;
-  const old = [...member.roles.cache.values()].filter(r =>
-    r.id !== target.id && (RANKS.includes(r.name) || r.name === "Doesn't Play Valo"));
-  const me = guild.members.me;
-  if (!me?.permissions.has(P.ManageRoles) || ![target, ...old].every(role => canManageRank(me, role))) {
-    return {
-      ok: false,
-      changed: false,
-      problem: 'Check Manage Roles, bot role hierarchy and rank role permissions before syncing.',
-    };
-  }
-  let changed = false;
-  if (!member.roles.cache.has(target.id)) {
-    await member.roles.add(target.id);
-    changed = true;
-  }
-  for (const role of old) {
-    await member.roles.remove(role.id);
-    changed = true;
-  }
-  return { ok: true, changed, targetRoleName: target.name, problem: null };
-}
-
-async function syncRoles(context, rank) {
-  const outcome = await applyRankRoles(context, rank);
-  return outcome.problem || undefined;
 }
 
 function isRateLimitError(error) {
@@ -568,11 +484,12 @@ export async function runRankAutoSync(client, { now = Date.now() } = {}) {
 
       await Mutex.runExclusive(getRankSyncKey(userId), async () => {
         const latest = await client.db.get(key);
-        if (!latest) return;
+        if (!latest || latest.puuid !== record.puuid || latest.name !== record.name || latest.tag !== record.tag
+            || latest.updatedAt !== record.updatedAt) return;
 
         let outcome;
         try {
-          outcome = await applyRankRoles({ guild, member }, rank);
+          outcome = await applyRankRoles({ client, guild, member }, rank);
         } catch (error) {
           if (Number(error?.code) === 10007) {
             await client.db.delete(key);

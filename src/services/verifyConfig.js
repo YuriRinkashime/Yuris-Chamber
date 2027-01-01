@@ -42,7 +42,7 @@ function normalizeList(list, fallback) {
   if (!Array.isArray(list) || !list.length) return fallback.map((x) => ({ ...x }));
   return list
     .map((o) => ({
-      label: String(o.label || o.roleName || '').slice(0, 100),
+      label: String(o.label || o.roleName || '').slice(0, 45),
       value: String(o.value || '').slice(0, 100),
       roleName: String(o.roleName || o.label || '').slice(0, 100),
       emoji: o.emoji || undefined,

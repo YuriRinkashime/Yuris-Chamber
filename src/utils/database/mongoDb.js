@@ -56,7 +56,9 @@ class MongoKvStore {
 
     client = new MongoClient(uri, {
       maxPoolSize: 5,
-      serverSelectionTimeoutMS: 15_000,
+      serverSelectionTimeoutMS: 8_000,
+      socketTimeoutMS: 20_000,
+      maxIdleTimeMS: 60_000,
       retryWrites: true,
     });
     client.on('topologyDescriptionChanged', ({ previousDescription, newDescription }) => {

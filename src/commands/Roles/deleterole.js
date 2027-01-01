@@ -1,3 +1,4 @@
+import { isServerAdmin, denyAdmin } from '../../utils/permissionGuard.js';
 import {
   SlashCommandBuilder,
   PermissionFlagsBits,
@@ -11,11 +12,12 @@ export default {
     .addRoleOption((o) =>
       o.setName('role').setDescription('Role to delete').setRequired(true),
     )
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageRoles),
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
   category: 'roles',
 
   async execute(interaction) {
+    if (!isServerAdmin(interaction)) return denyAdmin(interaction);
     const role = interaction.options.getRole('role', true);
     const me = interaction.guild.members.me;
 

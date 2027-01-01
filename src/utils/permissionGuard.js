@@ -1,9 +1,9 @@
 // permissionGuard.js
 
-import { PermissionFlagsBits } from 'discord.js';
+import { MessageFlags, PermissionFlagsBits } from 'discord.js';
 import { logger } from './logger.js';
 import { replyUserError, ErrorTypes } from './errorHandler.js';
-import { isOwner, getBotMessage } from '../config/bot.js';
+import { isCommandOwner } from '../config/bot.js';
 
 /**
  * Read default_member_permissions from a SlashCommandBuilder (or its JSON).
@@ -11,10 +11,9 @@ import { isOwner, getBotMessage } from '../config/bot.js';
  * @returns {bigint | null}
  */
 export function getCommandDefaultPermissions(commandData) {
-  const json = commandData?.toJSON?.() ?? commandData;
-  const value = json?.default_member_permissions;
+  const value = commandData?.default_member_permissions ?? commandData?.toJSON?.().default_member_permissions;
 
-  if (value == null || value === '0') {
+  if (value == null) {
     return null;
   }
 
@@ -37,10 +36,6 @@ function normalizeRoleId(role) {
   return null;
 }
 
-function isModerationCategory(category) {
-  return category?.toLowerCase?.() === 'moderation';
-}
-
 /**
  * Whether a member holds the guild-configured moderator role (config wizard modRole).
  * @param {import('discord.js').GuildMember | null | undefined} member
@@ -54,64 +49,40 @@ export function memberHasConfiguredModeratorRole(member, guildConfig) {
 
   const modRoleId = normalizeRoleId(guildConfig.modRole);
 
-  return Boolean(modRoleId && member.roles.cache.has(modRoleId));
+  return Boolean(modRoleId && member.roles?.cache?.has?.(modRoleId));
 }
 
 /**
- * Whether a member may run a moderation command (native Discord perm or configured modRole).
- * @param {import('discord.js').GuildMember | null | undefined} member
- * @param {object | null | undefined} guildConfig
- * @param {bigint | bigint[] | null} [requiredPermissions]
- * @returns {boolean}
+ * Zero is reserved for owner-only commands. Discord permits administrators
+ * to invoke these by default, so the runtime check must still reject them.
  */
-export function memberHasModerationCommandAccess(member, guildConfig, requiredPermissions = null) {
-  if (!member) {
-    return false;
-  }
-
-  if (member.guild?.ownerId === member.id) {
-    return true;
-  }
-
-  if (member.permissions.has(PermissionFlagsBits.Administrator)) {
-    return true;
-  }
-
-  if (requiredPermissions != null && member.permissions.has(requiredPermissions)) {
-    return true;
-  }
-
-  return memberHasConfiguredModeratorRole(member, guildConfig);
+export function memberMeetsCommandPermissions(member, required) {
+  if (required == null) return true;
+  if (required === 0n) return false;
+  return member?.permissions?.has?.(required) === true;
 }
 
-/**
- * Whether a guild member satisfies a command's default_member_permissions bitfield.
- * Guild owners always pass. Moderation commands also accept the configured modRole.
- * @param {import('discord.js').GuildMember | null | undefined} member
- * @param {bigint | null} permissionBitfield
- * @param {{ guildConfig?: object | null, commandCategory?: string | null }} [options]
- * @returns {boolean}
- */
-export function memberMeetsCommandPermissions(member, permissionBitfield, options = {}) {
-  if (permissionBitfield == null) {
-    return true;
-  }
+function hasPermissionBit(interaction, bit) {
+  const permissions = interaction?.memberPermissions ?? interaction?.member?.permissions;
+  return permissions?.has?.(bit) === true;
+}
 
-  if (!member) {
-    return false;
-  }
+export function isServerAdmin(interaction) {
+  return isCommandOwner(interaction?.user?.id) || hasPermissionBit(interaction, PermissionFlagsBits.Administrator);
+}
 
-  const { guildConfig = null, commandCategory = null } = options;
+export function canManageServer(interaction) {
+  return isServerAdmin(interaction) || hasPermissionBit(interaction, PermissionFlagsBits.ManageGuild);
+}
 
-  if (isModerationCategory(commandCategory)) {
-    return memberHasModerationCommandAccess(member, guildConfig, permissionBitfield);
-  }
+export function memberHasModerationCommandAccess(member) {
+  return isCommandOwner(member?.id) || memberMeetsCommandPermissions(member, PermissionFlagsBits.Administrator);
+}
 
-  if (member.guild?.ownerId === member.id) {
-    return true;
-  }
-
-  return member.permissions.has(permissionBitfield);
+export function denyAdmin(interaction, content = 'Administrator permission or bot owner access is required.') {
+  const payload = { content, flags: MessageFlags.Ephemeral };
+  if (interaction.deferred || interaction.replied) return interaction.followUp(payload);
+  return interaction.reply(payload);
 }
 
 /**
@@ -124,7 +95,7 @@ export async function checkModerationPermissions(
   requiredPermissions,
   errorMessage = 'You do not have permission to use this command.'
 ) {
-  if (memberHasModerationCommandAccess(interaction.member, guildConfig, requiredPermissions)) {
+  if (isServerAdmin(interaction)) {
     return true;
   }
 
@@ -143,53 +114,22 @@ export async function checkModerationPermissions(
   return false;
 }
 
-/**
- * Enforce a command's default_member_permissions for prefix (and other non-Discord-gated) invocations.
- * Slash commands are gated by Discord, but prefix commands must mirror the same requirement in code.
- * @returns {Promise<boolean>} true when the member may proceed
- */
-export async function enforceDefaultCommandPermissions(interaction, command, context = {}) {
-  if (isOwner(interaction.user?.id)) {
-    return true;
-  }
+export function canRunCommand(interaction, command) {
+  const required = getCommandDefaultPermissions(command?.data);
+  if (required == null || isCommandOwner(interaction?.user?.id)) return true;
+  return required !== 0n && hasPermissionBit(interaction, required);
+}
 
-  const requiredPermissions = getCommandDefaultPermissions(command?.data);
-  if (requiredPermissions == null) {
-    return true;
-  }
-
-  const member = interaction.member;
-  if (memberMeetsCommandPermissions(member, requiredPermissions, {
-    guildConfig: context.guildConfig ?? null,
-    commandCategory: command?.category ?? null,
-  })) {
-    return true;
-  }
-
-  const commandName = command?.data?.name ?? interaction.commandName ?? 'command';
-  await replyUserError(interaction, {
-    type: ErrorTypes.PERMISSION,
-    message: getBotMessage('noPermission'),
-    context: {
-      source: context.source ?? 'permissionGuard.enforceDefaultCommandPermissions',
-      commandName,
-      requiredPermissions: requiredPermissions.toString(),
-    },
-  });
-
-  logger.warn('[PERMISSION_DENIED] Prefix command blocked by default_member_permissions', {
-    userId: interaction.user?.id,
-    guildId: interaction.guildId,
-    command: commandName,
-    requiredPermissions: requiredPermissions.toString(),
-  });
-
+export async function enforceDefaultCommandPermissions(interaction, command) {
+  if (canRunCommand(interaction, command)) return true;
+  await denyAdmin(interaction, getCommandDefaultPermissions(command.data) === 0n
+    ? 'Only bot owners can use this command.' : undefined);
   return false;
 }
 
 export function isAdmin(member) {
   if (!member) return false;
-  return member.permissions.has(PermissionFlagsBits.Administrator);
+  return memberMeetsCommandPermissions(member, PermissionFlagsBits.Administrator);
 }
 
 export function isModerator(member, guildConfig = null) {
@@ -197,10 +137,10 @@ export function isModerator(member, guildConfig = null) {
   if (memberHasConfiguredModeratorRole(member, guildConfig)) {
     return true;
   }
-  return member.permissions.has([
+  return member.permissions?.has?.([
     PermissionFlagsBits.Administrator,
     PermissionFlagsBits.ManageGuild
-  ]);
+  ]) === true;
 }
 
 export function hasPermission(member, permissions) {

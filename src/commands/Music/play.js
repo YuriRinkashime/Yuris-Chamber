@@ -74,7 +74,7 @@ export default {
     const query = interaction.options.getString('query', true).trim();
     const player = await music.getOrCreatePlayer({
       guildId: interaction.guildId,
-      voiceChannelId: interaction.member.voice.channelId,
+      voiceChannelId: interaction.member.voice.channelId ?? voiceChannel?.id,
       textChannelId: interaction.channelId,
     });
 

@@ -1,6 +1,7 @@
 import { logger } from '../../utils/logger.js';
 import {
     SlashCommandBuilder,
+    MessageFlags,
     ActionRowBuilder,
     ButtonBuilder,
     ButtonStyle,
@@ -17,12 +18,7 @@ import {
     thumbnail,
     truncateText,
 } from "../../utils/componentsV2.js";
-import fs from "fs/promises";
-import path from "path";
-import { fileURLToPath } from "url";
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+import { isServerAdmin } from '../../utils/permissionGuard.js';
 
 const CATEGORY_SELECT_ID = "help-category-select";
 const ALL_COMMANDS_ID = "help-all-commands";
@@ -50,14 +46,13 @@ function formatCategoryName(rawCategory) {
         .replace(/\b\w/g, (char) => char.toUpperCase());
 }
 
-export async function createInitialHelpMenu(client, { edit = false } = {}) {
-    const commandsPath = path.join(__dirname, "../../commands");
-    const categoryDirs = (
-        await fs.readdir(commandsPath, { withFileTypes: true })
-    )
-        .filter((dirent) => dirent.isDirectory())
-        .map((dirent) => dirent.name)
-        .sort();
+export async function createInitialHelpMenu(client, { edit = false, interaction } = {}) {
+    const staff = isServerAdmin(interaction);
+    const categories = new Set();
+    for (const command of client?.commands?.values() ?? []) {
+        if (staff || command.data.default_member_permissions == null) categories.add(command.category);
+    }
+    const categoryDirs = [...categories].sort();
 
     const options = [
         {
@@ -99,16 +94,18 @@ export async function createInitialHelpMenu(client, { edit = false } = {}) {
             '`/help` — This menu',
             '`/birthday set|view|remove` — Birthday & age roles',
             '`/rankupdate` — Change Valorant rank role',
-            '`/ranklink link|sync|panel` — Link a Riot ID, sync roles, or use Rank Hub',
+            '`/ranklink link|sync` — Link a Riot ID, sync roles, or use Rank Hub',
             '`/valostats` — Rank and recent matches',
             '`/lfg` — Squad finder (VALORANT & Other Games)',
             '`/crosshair` — Save and copy crosshairs',
             '`/tempvc` — Manage your squad room',
             '`/leaderboard` — Server XP standings',
             '`/ping` — Bot latency',
-            '',
-            '**Staff**',
-            '`/channelrules` · `/ranklink panel|autosync` · `/setroles` · `/serveraudit` · `/tempvc setup` · `/channellock`',
+            ...(staff ? [
+                '',
+                '**Staff**',
+                '`/channelrules` · `/ranklink panel|autosync|setrole|roles` · `/setroles` · `/serveraudit` · `/tempvc setup` · `/channellock`',
+            ] : []),
         ].join('\n'),
         1500,
     );
@@ -158,9 +155,9 @@ export default {
         .setDescription("Displays the help menu with all available commands"),
 
     async execute(interaction, guildConfig, client) {
-        if (!await InteractionHelper.safeDefer(interaction)) return;
+        if (!await InteractionHelper.safeDefer(interaction, { flags: MessageFlags.Ephemeral })) return;
 
-        const payload = await createInitialHelpMenu(client);
+        const payload = await createInitialHelpMenu(client, { interaction });
 
         if (!await InteractionHelper.safeEditReply(interaction, payload)) return;
 

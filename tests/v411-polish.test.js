@@ -117,7 +117,7 @@ test('v4.1.1 | rankLinkService allows immediate /ranklink sync after /ranklink l
   const member = {
     id: 'user-1',
     user: { id: 'user-1', bot: false },
-    roles: { cache: new Collection(), add: mock.fn(async () => {}), remove: mock.fn(async () => {}) },
+    roles: { cache: new Collection(), add: mock.fn(async id => member.roles.cache.set(id, targetRole)), remove: mock.fn(async () => {}) },
   };
   const client = {
     db,
@@ -152,6 +152,9 @@ test('v4.1.1 | rankLinkService allows immediate /ranklink sync after /ranklink l
   assert.equal(await db.get(getRankSyncKey(member.id)), null);
   const linkedRecord = await db.get(getRankLinkKey(guild.id, member.id));
   assert.equal(linkedRecord.lastSyncedAt, undefined);
+
+  assert.equal(member.roles.add.mock.callCount(), 1);
+  assert.ok(member.roles.cache.has(targetRole.id));
 
   // 2. Immediate /ranklink sync (0ms later) succeeds and records lastSyncedAt + cooldown
   const firstSync = await ranklink.execute(makeInteraction('sync'));

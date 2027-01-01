@@ -5,15 +5,10 @@ import {
     separator,
     textDisplay,
 } from '../../utils/componentsV2.js';
-import fs from 'fs/promises';
-import path from 'path';
-import { fileURLToPath, pathToFileURL } from 'url';
+import { canManageServer, isServerAdmin } from '../../utils/permissionGuard.js';
 import { Collection, ActionRowBuilder } from 'discord.js';
 import { logger } from '../../utils/logger.js';
 import { handleInteractionError } from '../../utils/errorHandler.js';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
 
 const BACK_BUTTON_ID = "help-back-to-main";
 const ALL_COMMANDS_ID = "help-all-commands";
@@ -50,12 +45,26 @@ function formatCategoryName(rawCategory) {
         .replace(/\b\w/g, (char) => char.toUpperCase());
 }
 
-function buildHelpEntries(command, category) {
-    const commandData = normalizeCommandData(command);
-    if (!commandData?.name) {
-        return [];
-    }
+const managementActions = {
+    ranklink: ['panel', 'autosync', 'setrole', 'roles'],
+    tempvc: ['setup', 'disable', 'status'],
+    nickname: ['admin-set'],
+};
 
+export function helpEntries(client, interaction, categoryFilter) {
+    const entries = [];
+    const staff = isServerAdmin(interaction);
+    const manager = canManageServer(interaction);
+    for (const command of client.commands.values()) {
+        if (categoryFilter && command.category !== categoryFilter) continue;
+        const data = command.data.toJSON();
+        if (!staff && data.default_member_permissions != null) continue;
+        entries.push(...buildHelpEntries(data, formatCategoryName(command.category), manager));
+    }
+    return entries.sort((a, b) => a.displayName.localeCompare(b.displayName));
+}
+
+function buildHelpEntries(commandData, category, manager) {
     const baseName = commandData.name;
     const baseDescription = commandData.description || "No description";
     const options = commandData.options || [];
@@ -63,7 +72,7 @@ function buildHelpEntries(command, category) {
     const entries = [];
 
     for (const option of options) {
-        if (!option) continue;
+        if (!option || (!manager && managementActions[baseName]?.includes(option.name))) continue;
 
         if (option.type === SUBCOMMAND_TYPE) {
             entries.push({
@@ -102,27 +111,6 @@ function buildHelpEntries(command, category) {
     return entries;
 }
 
-function normalizeCommandData(command) {
-    const rawData = command?.data;
-    if (!rawData) {
-        return null;
-    }
-
-    const jsonData = typeof rawData.toJSON === 'function' ? rawData.toJSON() : rawData;
-    if (!jsonData?.name) {
-        return null;
-    }
-
-    return {
-        ...jsonData,
-        options: Array.isArray(jsonData.options)
-            ? jsonData.options.map((option) =>
-                  typeof option?.toJSON === 'function' ? option.toJSON() : option,
-              )
-            : [],
-    };
-}
-
 function chunkLines(lines, maxChunkChars = 1500) {
     const chunks = [];
     let current = '';
@@ -140,42 +128,11 @@ function chunkLines(lines, maxChunkChars = 1500) {
     return chunks;
 }
 
-export async function createCategoryCommandsMenu(category, client, { edit = false } = {}) {
+export async function createCategoryCommandsMenu(category, client, { edit = false, interaction } = {}) {
     const categoryName = formatCategoryName(category);
     const icon = CATEGORY_ICONS[categoryName] || "🔍";
 
-    const categoryCommands = [];
-
-    try {
-        const categoryPath = path.join(__dirname, "../../commands", category);
-        const commandFiles = (await fs.readdir(categoryPath))
-            .filter((file) => file.endsWith(".js"))
-            .sort();
-
-        for (const file of commandFiles) {
-            const filePath = path.join(categoryPath, file);
-            const commandModule = await import(pathToFileURL(filePath).href);
-            const command = commandModule.default;
-            const commandData = normalizeCommandData(command);
-
-            if (commandData) {
-                if (
-                    commandData.name === "help" ||
-                    commandData.name === "commandlist"
-                )
-                    continue;
-
-                categoryCommands.push(...buildHelpEntries(command, categoryName));
-            }
-        }
-    } catch (error) {
-        logger.error(
-            `Error reading commands from category ${category}:`,
-            error,
-        );
-    }
-
-    categoryCommands.sort((a, b) => a.displayName.localeCompare(b.displayName));
+    const categoryCommands = helpEntries(client, interaction, category);
 
     let registeredCommands = new Collection();
     try {
@@ -235,53 +192,9 @@ export async function createCategoryCommandsMenu(category, client, { edit = fals
     return buildV2Payload(container, { edit });
 }
 
-export async function createAllCommandsMenu(page = 1, client, { edit = false } = {}) {
+export async function createAllCommandsMenu(page = 1, client, { edit = false, interaction } = {}) {
     const commandsPerPage = 30;
-    const allCommands = [];
-
-    const commandsPath = path.join(__dirname, "../../commands");
-    const categoryDirs = (
-        await fs.readdir(commandsPath, { withFileTypes: true })
-    )
-        .filter((dirent) => dirent.isDirectory())
-        .map((dirent) => dirent.name)
-        .sort();
-
-    for (const category of categoryDirs) {
-        try {
-            const categoryPath = path.join(
-                __dirname,
-                "../../commands",
-                category,
-            );
-            const commandFiles = (await fs.readdir(categoryPath))
-                .filter((file) => file.endsWith(".js"))
-                .sort();
-
-            for (const file of commandFiles) {
-                const filePath = path.join(categoryPath, file);
-                const commandModule = await import(pathToFileURL(filePath).href);
-                const command = commandModule.default;
-                const commandData = normalizeCommandData(command);
-
-                if (commandData) {
-                    if (commandData.name === "commandlist")
-                        continue;
-
-                    const categoryName = formatCategoryName(category);
-
-                    allCommands.push(...buildHelpEntries(command, categoryName));
-                }
-            }
-        } catch (error) {
-            logger.error(
-                `Error reading commands from category ${category}:`,
-                error,
-            );
-        }
-    }
-
-    allCommands.sort((a, b) => a.displayName.localeCompare(b.displayName));
+    const allCommands = helpEntries(client, interaction);
 
     let registeredCommands = new Collection();
     try {
@@ -362,10 +275,10 @@ export const helpCategorySelectMenu = {
             const selectedCategory = interaction.values[0];
 
             if (selectedCategory === ALL_COMMANDS_ID) {
-                const { components, flags } = await createAllCommandsMenu(1, client, { edit: true });
+                const { components, flags } = await createAllCommandsMenu(1, client, { edit: true, interaction });
                 await interaction.editReply({ components, flags });
             } else {
-                const payload = await createCategoryCommandsMenu(selectedCategory, client, { edit: true });
+                const payload = await createCategoryCommandsMenu(selectedCategory, client, { edit: true, interaction });
                 await interaction.editReply(payload);
             }
         } catch (error) {

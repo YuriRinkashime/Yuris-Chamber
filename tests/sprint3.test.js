@@ -130,7 +130,12 @@ function createFakeLavalinkManager() {
       },
       getData: (k) => data.get(k),
       setData: (k, v) => { data.set(k, v); return player; },
-      connect: mock.fn(async () => { player.connected = true; return player; }),
+      disconnect: mock.fn(async () => { player.connected = false; player.voiceChannelId = null; }),
+      connect: mock.fn(async () => {
+        player.connected = true;
+        player.voice = { sessionId: 'session', endpoint: 'endpoint', token: 'token' };
+        return player;
+      }),
       play: mock.fn(async () => { player.playing = true; return player; }),
       pause: mock.fn(async () => { player.paused = true; return player; }),
       resume: mock.fn(async () => { player.paused = false; return player; }),
@@ -179,14 +184,14 @@ test('All Music slash commands load, serialize within Discord limits, use guild-
 
   const musicDir = fileURLToPath(new URL('../src/commands/Music/', import.meta.url));
   const musicFiles = (await readdir(musicDir)).filter((f) => f.endsWith('.js'));
-  assert.ok(musicFiles.length >= 17, `Expected >= 17 Music commands, found ${musicFiles.length}`);
+  assert.ok(musicFiles.length >= 18, `Expected >= 18 Music commands, found ${musicFiles.length}`);
 
   const client = {};
   const commands = await loadCommands(client);
   const expectedNames = [
     'play', 'pause', 'resume', 'skip', 'stop', 'queue', 'nowplaying',
     'seek', 'volume', 'loop', 'shuffle', 'autoplay', 'filter', 'lyrics',
-    '247', 'dj', 'playlist',
+    '247', 'dj', 'playlist', 'reconnect',
   ];
 
   const validateOptionTree = (opts, parentName) => {
@@ -991,18 +996,19 @@ test('interactionCreate dispatches /play autocomplete once on success, error, ti
   assert.equal(expired.mock.callCount(), 1);
 });
 
-test('all 17 slash commands and nine actual panel IDs return one private response without Lavalink', async () => {
+test('all 18 slash commands and nine actual panel IDs return one private response without Lavalink', async () => {
   const client = { buttons: new Map(), selectMenus: new Map(), modals: new Map() };
   await loadCommands(client);
   await loadInteractions(client);
   const commands = client.commands.filter(c => c.category === 'Music');
-  assert.equal(commands.size, 17);
+  assert.equal(commands.size, 18);
   const ids = buildControlPanelButtons(null).flatMap(row => row.toJSON().components.map(c => c.custom_id));
   for (const music of [null, { configured: true, useable: false }]) {
     client.music = music;
     for (const name of [...commands.keys(), ...ids]) {
       const button = ids.includes(name);
       const interaction = makeInteraction(client, {
+        memberPermissions: new Set([PermissionFlagsBits.Administrator]),
         commandName: button ? undefined : name,
         customId: button ? name + (name === MUSIC_BUTTON_IDS.QUEUE ? ':2' : '') : undefined,
         isChatInputCommand: () => !button, isButton: () => button,
@@ -1038,6 +1044,7 @@ test('every Music command defers before storage or network and edits exactly onc
   for (const [name, cmd] of commands) {
     if (cmd.category !== 'Music') continue;
     const interaction = makeInteraction(client, {
+      memberPermissions: new Set([PermissionFlagsBits.Administrator]),
       commandName: name, isChatInputCommand: () => true,
       options: {
         data: [], getSubcommand: () => name === 'dj' ? 'view' : 'list',
@@ -1056,7 +1063,7 @@ test('every Music command defers before storage or network and edits exactly onc
 test('help shows Music and all registered commands within Discord component and embed limits', async () => {
   const client = {};
   const commands = await loadCommands(client);
-  assert.equal(commands.size, 64);
+  assert.equal(commands.size, 65);
   client.application = { commands: { fetch: async () => [...commands.keys()].map(name => ({ name, id: '9'.repeat(20) })) } };
   const menu = await createInitialHelpMenu(client);
   assert.ok(menu.flags & MessageFlags.IsComponentsV2);
@@ -1071,17 +1078,18 @@ test('help shows Music and all registered commands within Discord component and 
     assert.ok(countV2TextChars(payload.components) <= 4000);
     return extractV2Text(payload);
   };
-  const category = makeInteraction(client, { values: ['Music'] });
+  const interaction = { memberPermissions: new Set([PermissionFlagsBits.Administrator]) };
+  const category = makeInteraction(client, { ...interaction, values: ['Music'] });
   await helpCategorySelectMenu.execute(category, client);
   const music = read(category.responses[1][1]);
   const all = [];
   let page = 1;
   while (true) {
-    const payload = await createAllCommandsMenu(page, client);
+    const payload = await createAllCommandsMenu(page, client, { interaction });
     all.push(read(payload));
     if (page++ === payload.totalPages) break;
   }
-  assert.equal((await createAllCommandsMenu(999, client)).currentPage, all.length);
+  assert.equal((await createAllCommandsMenu(999, client, { interaction })).currentPage, all.length);
   for (const [name, command] of commands) {
     const mention = new RegExp('</' + name + '[ :]');
     assert.match(all.join('\n'), mention);
@@ -1394,6 +1402,7 @@ test('a re-opened socket cannot reuse a stale session and only fresh sessions re
     ll.nodeManager.emit('raw', node, { op: 'ready', resumed });
     node.sessionId = 'fresh';
     await flush();
+    await music.enqueueTasks.get(player);
     assert.equal(music.useable, true);
     assert.equal(player.play.mock.callCount(), 1);
     assert.equal(player.play.mock.calls[0].arguments[0].position, 42000);

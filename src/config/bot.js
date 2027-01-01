@@ -460,9 +460,13 @@ export const botConfig = {
   },
 };
 
-export function getBotOwners() {
+export function getBotOwners({ legacy = true } = {}) {
   const ids = (process.env.OWNER_IDS || '').split(',').map(id => id.trim()).filter(Boolean);
-  return ids.length ? ids : [process.env.OWNER_ID?.trim()].filter(Boolean);
+  return ids.length || !legacy ? ids : [process.env.OWNER_ID?.trim()].filter(Boolean);
+}
+
+export function isCommandOwner(userId) {
+  return Boolean(userId) && getBotOwners({ legacy: false }).includes(String(userId));
 }
 
 export function isOwner(userId) {

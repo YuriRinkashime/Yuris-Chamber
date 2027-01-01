@@ -1,3 +1,4 @@
+import { canManageServer } from '../../utils/permissionGuard.js';
 import { SlashCommandBuilder, PermissionFlagsBits, MessageFlags } from 'discord.js';
 import { getFromDb, setInDb } from '../../utils/database.js';
 
@@ -66,7 +67,7 @@ export default {
     .addSubcommand((s) =>
       s
         .setName('admin-set')
-        .setDescription('Set a member nickname (mods, no cooldown)')
+        .setDescription('Set a member nickname (Manage Server, no cooldown)')
         .addUserOption((o) =>
           o.setName('user').setDescription('Member').setRequired(true),
         )
@@ -116,12 +117,9 @@ export default {
 
     // ——— admin-set ———
     if (sub === 'admin-set') {
-      const can =
-        interaction.memberPermissions?.has(PermissionFlagsBits.ManageNicknames) ||
-        interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild);
-      if (!can) {
+      if (!canManageServer(interaction)) {
         return interaction.reply({
-          content: 'You need **Manage Nicknames** for this.',
+          content: 'You need **Manage Server** for this.',
           flags: MessageFlags.Ephemeral,
         });
       }

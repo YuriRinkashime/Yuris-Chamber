@@ -1,4 +1,5 @@
-import { PermissionFlagsBits, ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder, MessageFlags } from 'discord.js';
+import { isServerAdmin } from '../utils/permissionGuard.js';
+import { ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder, MessageFlags } from 'discord.js';
 import { successEmbed } from '../utils/embeds.js';
 import { WarningService } from '../services/moderation/warningService.js';
 import { InteractionHelper } from '../utils/interactionHelper.js';
@@ -6,8 +7,7 @@ import { logger } from '../utils/logger.js';
 
 import { replyUserError, ErrorTypes } from '../utils/errorHandler.js';
 function canManageWarnings(interaction, originalModeratorId) {
-  const permissions = interaction.memberPermissions ?? interaction.member?.permissions;
-  return interaction.user.id === originalModeratorId && permissions?.has(PermissionFlagsBits.ModerateMembers);
+  return interaction.user.id === originalModeratorId && isServerAdmin(interaction);
 }
 
 const warningDeleteSpecificHandler = {
@@ -17,7 +17,7 @@ const warningDeleteSpecificHandler = {
       const [, targetUserId, originalModeratorId] = interaction.customId.split(':');
       
       if (!canManageWarnings(interaction, originalModeratorId)) {
-        return await replyUserError(interaction, { type: ErrorTypes.PERMISSION, message: 'The original moderator must still have Moderate Members permission.' });
+        return await replyUserError(interaction, { type: ErrorTypes.PERMISSION, message: 'Only the original administrator or bot owner with current access can do that.' });
       }
 
       const modal = new ModalBuilder()
@@ -50,7 +50,7 @@ const warningClearAllHandler = {
       const [, targetUserId, originalModeratorId] = interaction.customId.split(':');
       
       if (!canManageWarnings(interaction, originalModeratorId)) {
-        return await replyUserError(interaction, { type: ErrorTypes.PERMISSION, message: 'The original moderator must still have Moderate Members permission.' });
+        return await replyUserError(interaction, { type: ErrorTypes.PERMISSION, message: 'Only the original administrator or bot owner with current access can do that.' });
       }
 
       const clearModal = new ModalBuilder()
@@ -82,7 +82,7 @@ async function warningDeleteModalHandler(interaction, client) {
     const [, targetUserId, originalModeratorId] = interaction.customId.split(':');
     
     if (!canManageWarnings(interaction, originalModeratorId)) {
-      return await replyUserError(interaction, { type: ErrorTypes.PERMISSION, message: 'The original moderator must still have Moderate Members permission.' });
+      return await replyUserError(interaction, { type: ErrorTypes.PERMISSION, message: 'Only the original administrator or bot owner with current access can do that.' });
     }
 
     const warningNumberInput = interaction.fields.getTextInputValue('warning_number');
@@ -127,7 +127,7 @@ async function warningClearConfirmModalHandler(interaction, client) {
     const [, targetUserId, originalModeratorId] = interaction.customId.split(':');
     
     if (!canManageWarnings(interaction, originalModeratorId)) {
-      return await replyUserError(interaction, { type: ErrorTypes.PERMISSION, message: 'The original moderator must still have Moderate Members permission.' });
+      return await replyUserError(interaction, { type: ErrorTypes.PERMISSION, message: 'Only the original administrator or bot owner with current access can do that.' });
     }
 
     const confirmation = interaction.fields.getTextInputValue('delete_confirmation').trim();

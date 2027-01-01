@@ -72,9 +72,10 @@ export function partyCard(party, status, { edit = false } = {}) {
       ? `**Leader:** <@${party.leader}>`
       : `**Rank:** Any · **Leader:** <@${party.leader}>`;
 
+  const voice = party.voiceChannelId ? '\n**Voice** <#' + party.voiceChannelId + '>' : '';
   const containerParts = [
     textDisplay(
-      `### ${titleParts.join(' · ')}\n${metaLine}`,
+      `### ${titleParts.join(' · ')}\n${metaLine}${voice}`,
       400,
     ),
     separator(),

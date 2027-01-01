@@ -1,19 +1,14 @@
+import { isServerAdmin, denyAdmin } from '../../utils/permissionGuard.js';
 import {
   SlashCommandBuilder,
   PermissionFlagsBits,
   MessageFlags,
 } from 'discord.js';
 
-// Roles that are allowed to use /clear (exact names)
-const ALLOWED_ROLE_NAMES = [
-  'Mod / Admin (for Yuri)',
-  'Owner',
-];
-
 export default {
   data: new SlashCommandBuilder()
     .setName('clear')
-    .setDescription('Clear messages in this channel (Admin / Mod / Owner only)')
+    .setDescription('Clear messages in this channel (Admin only)')
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator) // hides from normal members
     .addIntegerOption(opt =>
       opt
@@ -31,21 +26,7 @@ export default {
     ),
 
   async execute(interaction) {
-    const member = interaction.member;
-    const isOwner = interaction.guild.ownerId === interaction.user.id;
-    const isAdmin = member.permissions.has(PermissionFlagsBits.Administrator);
-    const hasModRole = member.roles.cache.some(role =>
-      ALLOWED_ROLE_NAMES.includes(role.name)
-    );
-
-    // Only Owner, Admin, or Mod role
-    if (!isOwner && !isAdmin && !hasModRole) {
-      return interaction.reply({
-        content: '❌ Only **Admin**, **Mod**, or the **Server Owner** can use this command.',
-        flags: MessageFlags.Ephemeral,
-      });
-    }
-
+    if (!isServerAdmin(interaction)) return denyAdmin(interaction);
     if (!interaction.guild.members.me.permissions.has(PermissionFlagsBits.ManageMessages)) {
       return interaction.reply({
         content: '❌ I need **Manage Messages** permission to clear messages.',

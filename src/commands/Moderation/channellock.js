@@ -1,3 +1,4 @@
+import { isServerAdmin, denyAdmin } from '../../utils/permissionGuard.js';
 import {
   SlashCommandBuilder,
   PermissionFlagsBits,
@@ -45,6 +46,7 @@ export default {
   category: 'moderation',
 
   async execute(interaction) {
+    if (!isServerAdmin(interaction)) return denyAdmin(interaction);
     const client = interaction.client;
     const guildId = interaction.guildId;
     const key = `guild:${guildId}:channelLocks`;

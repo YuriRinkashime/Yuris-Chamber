@@ -1,3 +1,4 @@
+import { applyRankRoles, rankRoleFeedback } from '../../services/rankRoles.js';
 import {
   ActionRowBuilder,
   StringSelectMenuBuilder,
@@ -38,7 +39,7 @@ function selectRow(customId, placeholder, options) {
       .setPlaceholder(placeholder)
       .addOptions(
         options.map((o) => ({
-          label: o.label.slice(0, 100),
+          label: o.label.slice(0, 45),
           value: o.value,
           emoji: o.emoji || undefined,
           description: o.description ? String(o.description).slice(0, 100) : undefined,
@@ -155,11 +156,17 @@ export default [
             verified.position >= me.roles.highest.position) {
           return safeError(interaction, 'Verification failed. Staff must configure a manageable Verified role.');
         }
+        const activities = cfg.ranks.map(option => option.roleName);
+        if (!activities.includes(state.rank)) return safeError(interaction, 'Verification options changed. Please start again.');
         const assigned = [];
+        let rankResult;
         try {
-          for (const [choice, group] of [[state.age, cfg.ages], [state.gender, cfg.genders], [state.rank, cfg.ranks]]) {
+          for (const [choice, group] of [[state.age, cfg.ages], [state.gender, cfg.genders]]) {
             assigned.push(await assignRole(member, choice, group.map(o => o.roleName)));
           }
+          rankResult = await applyRankRoles(interaction, state.rank, activities);
+          if (!rankResult.ok) return safeError(interaction, rankResult.problem);
+          assigned.push(rankResult.targetId);
           await member.roles.add(verified);
           const refreshed = await interaction.guild.members.fetch({ user: member.id, force: true });
           if (![...assigned, verified.id].every(id => refreshed.roles.cache.has(id))) {
@@ -177,7 +184,7 @@ export default [
             .setStyle(ButtonStyle.Primary),
         );
         await interaction.editReply({
-          content: `🎉 **You are verified!**\n\n${summary(state)}\n\nWelcome to **BANORANT CAFE** 🎮`,
+          content: `🎉 **You are verified!**\n\n${summary(state)}\n${rankRoleFeedback(rankResult)}\n\nWelcome to **BANORANT CAFE** 🎮`,
           components: [linkRiotRow],
         });
         await interaction

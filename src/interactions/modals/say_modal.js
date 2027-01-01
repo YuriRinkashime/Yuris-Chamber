@@ -1,3 +1,4 @@
+import { isServerAdmin, denyAdmin } from '../../utils/permissionGuard.js';
 import {
   MessageFlags,
   PermissionFlagsBits as P,
@@ -20,6 +21,7 @@ export default {
   name: 'say_modal',
 
   async execute(interaction, client, args = []) {
+    if (!isServerAdmin(interaction)) return denyAdmin(interaction);
     if (!interaction.deferred) await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const channelId = args[0] || interaction.customId.split(':')[1];
     let content = interaction.fields.getTextInputValue('content') || '';

@@ -154,11 +154,12 @@ export function evaluateChannelRule({ interaction, command, rules, guild = inter
   const categoryKey = normalizeCategoryKey(command?.category);
   const isMusic = categoryKey === 'music';
   const rawChannel = interaction?.channel;
-  const cachedChannel = interaction?.channelId ? guild?.channels?.cache?.get?.(interaction.channelId) : null;
-  const channel = (rawChannel && !rawChannel.partial) ? rawChannel : (cachedChannel ?? rawChannel);
-  const isVoiceBased = typeof channel?.isVoiceBased === 'function'
-    ? Boolean(channel.isVoiceBased())
-    : (channel?.type === ChannelType.GuildVoice || channel?.type === ChannelType.GuildStageVoice);
+  const id = interaction?.channelId ?? rawChannel?.id;
+  const cachedChannel = guild?.channels?.cache?.get?.(id);
+  const channel = rawChannel?.partial || rawChannel?.type == null ? cachedChannel ?? rawChannel : rawChannel;
+  const isVoiceBased = [channel, rawChannel, cachedChannel].some(candidate =>
+    candidate?.type === ChannelType.GuildVoice || candidate?.type === ChannelType.GuildStageVoice
+    || candidate?.isVoiceBased?.() === true);
   const isThread = typeof channel?.isThread === 'function'
     ? Boolean(channel.isThread())
     : (channel?.type === ChannelType.PublicThread

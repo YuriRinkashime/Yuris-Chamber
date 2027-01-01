@@ -5,6 +5,7 @@
 
 export const getGuildConfigKey = (guildId) => `guild:${guildId}:config`;
 export const getChannelRulesKey = (guildId) => `guild:${guildId}:channelRules`;
+export const getRankRolesKey = guildId => `guild:${guildId}:rankRoles`;
 export const getRankLinkKey = (guildId, userId) => `guild:${guildId}:riot:${userId}`;
 export const getRankLinkPrefix = (guildId) => `guild:${guildId}:riot:`;
 export const getRankAutoSyncConfigKey = (guildId) => `guild:${guildId}:rankAutoSync`;

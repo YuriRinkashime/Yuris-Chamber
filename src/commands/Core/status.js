@@ -4,7 +4,7 @@ import {
   MessageFlags,
 } from 'discord.js';
 
-import { isOwner } from '../../config/bot.js';
+import { isCommandOwner as isOwner } from '../../config/bot.js';
 
 const TYPE_MAP = {
   Playing: ActivityType.Playing,
@@ -30,6 +30,7 @@ function buildPresence(text, typeName) {
 
 export default {
   data: new SlashCommandBuilder()
+    .setDefaultMemberPermissions(0n)
     .setName('status')
     .setDescription('Change bot status (owner · saved)')
     .addStringOption((o) =>

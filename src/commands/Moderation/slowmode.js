@@ -1,3 +1,4 @@
+import { isServerAdmin, denyAdmin } from '../../utils/permissionGuard.js';
 import {
   SlashCommandBuilder,
   PermissionFlagsBits,
@@ -8,7 +9,7 @@ import {
 export default {
   data: new SlashCommandBuilder()
     .setName('slowmode')
-    .setDescription('Set slowmode for a channel (Mod)')
+    .setDescription('Set slowmode for a channel (Admin)')
     .addIntegerOption((o) =>
       o
         .setName('seconds')
@@ -23,11 +24,12 @@ export default {
         .setDescription('Channel (default: this channel)')
         .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement),
     )
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels),
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
   category: 'moderation',
 
   async execute(interaction) {
+    if (!isServerAdmin(interaction)) return denyAdmin(interaction);
     const seconds = interaction.options.getInteger('seconds', true);
     const channel =
       interaction.options.getChannel('channel') || interaction.channel;

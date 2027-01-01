@@ -1,3 +1,4 @@
+import { isServerAdmin, denyAdmin } from '../../utils/permissionGuard.js';
 import { MessageFlags, SlashCommandBuilder, PermissionFlagsBits } from 'discord.js';
 import { successEmbed } from '../../utils/embeds.js';
 import { InteractionHelper } from '../../utils/interactionHelper.js';
@@ -17,10 +18,11 @@ export default {
         .addStringOption((option) =>
             option.setName("reason").setDescription("Reason for the ban"),
         )
-        .setDefaultMemberPermissions(PermissionFlagsBits.BanMembers),
+        .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
     category: "moderation",
 
     async execute(interaction, config, client) {
+        if (!isServerAdmin(interaction)) return denyAdmin(interaction);
         if (!await InteractionHelper.safeDefer(interaction, { flags: MessageFlags.Ephemeral })) return;
         const user = interaction.options.getUser("target");
         const reason = interaction.options.getString("reason") || "No reason provided";
