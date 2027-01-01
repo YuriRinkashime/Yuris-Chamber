@@ -2,6 +2,7 @@ import { PermissionFlagsBits } from 'discord.js';
 import { isCommandOwner } from '../config/bot.js';
 
 const REQUESTER_ALLOWED_ACTIONS = new Set(['skip', 'pause', 'resume', 'toggle']);
+const OPEN_VC_ACTIONS = new Set(['play', 'volume', 'vol_down', 'vol_up']);
 
 function hasMemberPermission(member, bit) {
   if (!member?.permissions) return false;
@@ -65,7 +66,8 @@ function extractRequesterId(track) {
  * - When `requireVoiceChannel` is true, the caller must be in a voice channel.
  * - When the bot already has an active player in a voice channel, the caller
  *   MUST be in the same voice channel.
- * - Queueing via /play is open. Reconnecting during playback requires DJ or staff.
+ * - Queueing via /play and volume adjustments (0-100 cap) are open to members in the same voice channel.
+ * - Reconnecting during playback requires DJ or staff.
  * - For other actions when `requireDj` is true, allow if:
  *   1. Bot owner
  *   2. ManageGuild or Administrator permission
@@ -105,7 +107,7 @@ export function evaluateMusicAccess({
     }
   }
 
-  if (action === 'play' || !requireDj) {
+  if (OPEN_VC_ACTIONS.has(action) || !requireDj) {
     return { allowed: true, code: 'OPEN', by: 'open' };
   }
 

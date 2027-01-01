@@ -28,9 +28,123 @@ const MAX_RESPONSE_BYTES = 64 * 1024;
 const URL_REGEX = /^https?:\/\//i;
 const EXPLICIT_SOURCE_PREFIX_REGEX = /^[a-z0-9]+search:/i;
 const YOUTUBE_PREFIX_REGEX = /^ytm?search:/i;
+const LAVASRC_PREFIXES = new Set(['spsearch', 'amsearch', 'dzsearch']);
+const SPOTIFY_OEMBED_TIMEOUT_MS = 3_000;
+const SPOTIFY_OEMBED_MAX_BYTES = 64 * 1024;
 const VOICE_HANDSHAKE_TIMEOUT_MS = 3_000;
 const VOICE_DISCONNECT_ACK_TIMEOUT_MS = 250;
 const MAX_RETRIED_TRACK_KEYS = 50;
+
+export const MUSIC_SEARCH_SOURCES = Object.freeze({
+  auto: { label: 'Auto (Recommended)', prefix: null },
+  youtube: { label: 'YouTube', prefix: 'ytsearch' },
+  youtubemusic: { label: 'YouTube Music', prefix: 'ytmsearch' },
+  soundcloud: { label: 'SoundCloud', prefix: 'scsearch' },
+  spotify: { label: 'Spotify', prefix: 'spsearch' },
+  applemusic: { label: 'Apple Music', prefix: 'amsearch' },
+  deezer: { label: 'Deezer', prefix: 'dzsearch' },
+});
+
+export const MUSIC_SOURCE_CHOICES = Object.freeze(
+  Object.entries(MUSIC_SEARCH_SOURCES).map(([value, { label }]) => ({ name: label, value })),
+);
+
+export function parseHttpUrl(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!URL_REGEX.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (!parsed.hostname) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function describeUrlSource(urlOrParsed) {
+  const parsed = urlOrParsed instanceof URL ? urlOrParsed : parseHttpUrl(urlOrParsed);
+  const host = String(parsed?.hostname || '').toLowerCase().replace(/^www\./, '');
+  if (host === 'open.spotify.com' || host === 'spotify.link' || host.endsWith('.spotify.com')) return 'Spotify';
+  if (host === 'music.apple.com' || host === 'itunes.apple.com') return 'Apple Music';
+  if (host === 'deezer.com' || host === 'deezer.page.link' || host.endsWith('.deezer.com')) return 'Deezer';
+  if (host === 'music.youtube.com') return 'YouTube Music';
+  if (host === 'youtube.com' || host === 'youtu.be' || host.endsWith('.youtube.com')) return 'YouTube';
+  if (host === 'soundcloud.com' || host === 'on.soundcloud.com' || host.endsWith('.soundcloud.com')) return 'SoundCloud';
+  if (host === 'bandcamp.com' || host.endsWith('.bandcamp.com')) return 'Bandcamp';
+  if (host === 'twitch.tv' || host.endsWith('.twitch.tv')) return 'Twitch';
+  return host || 'this link';
+}
+
+export async function resolveSpotifyOembed(rawUrl, {
+  timeoutMs = SPOTIFY_OEMBED_TIMEOUT_MS,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  if (typeof fetchImpl !== 'function') return null;
+  const parsed = parseHttpUrl(rawUrl);
+  if (!parsed || parsed.hostname.toLowerCase() !== 'open.spotify.com' || parsed.username || parsed.password) {
+    return null;
+  }
+
+  const normalizedTarget = new URL(parsed.pathname + parsed.search, 'https://open.spotify.com').toString();
+  const oembedUrl = new URL('https://open.spotify.com/oembed');
+  oembedUrl.searchParams.set('url', normalizedTarget);
+  if (oembedUrl.protocol !== 'https:' || oembedUrl.hostname !== 'open.spotify.com') {
+    return null;
+  }
+
+  const boundedTimeout = Math.max(50, Math.min(SPOTIFY_OEMBED_TIMEOUT_MS, Number(timeoutMs) || SPOTIFY_OEMBED_TIMEOUT_MS));
+  try {
+    const response = await fetchImpl(oembedUrl.toString(), {
+      signal: AbortSignal.timeout(boundedTimeout),
+      redirect: 'error',
+      headers: { accept: 'application/json' },
+    });
+    if (!response?.ok) {
+      await response?.body?.cancel?.().catch?.(() => {});
+      return null;
+    }
+
+    const contentLength = Number(response.headers?.get?.('content-length'));
+    if (Number.isFinite(contentLength) && contentLength > SPOTIFY_OEMBED_MAX_BYTES) {
+      await response.body?.cancel?.().catch?.(() => {});
+      return null;
+    }
+
+    let rawText;
+    if (response.body && typeof response.body[Symbol.asyncIterator] === 'function') {
+      const chunks = [];
+      let totalBytes = 0;
+      for await (const chunk of response.body) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        totalBytes += buf.byteLength;
+        if (totalBytes > SPOTIFY_OEMBED_MAX_BYTES) return null;
+        chunks.push(buf);
+      }
+      rawText = Buffer.concat(chunks).toString('utf8');
+    } else if (typeof response.text === 'function') {
+      rawText = await response.text();
+      if (Buffer.byteLength(rawText, 'utf8') > SPOTIFY_OEMBED_MAX_BYTES) return null;
+    } else if (typeof response.json === 'function') {
+      const data = await response.json();
+      rawText = JSON.stringify(data);
+    } else {
+      return null;
+    }
+
+    const data = JSON.parse(rawText);
+    const title = typeof data?.title === 'string' ? data.title.trim() : '';
+    if (!title) return null;
+    const author = typeof data?.author_name === 'string' ? data.author_name.trim() : '';
+    const query = author && !title.toLowerCase().includes(author.toLowerCase())
+      ? `${title} ${author}`.trim()
+      : title;
+    return { title, author, query };
+  } catch (error) {
+    logger.debug(`Spotify oEmbed lookup failed: ${error?.message}`);
+    return null;
+  }
+}
 
 const RawNodeSchema = z.object({
   id: z.string().trim().min(1).max(64).optional(),
@@ -511,9 +625,19 @@ export class MusicManager {
         await this.panels.sendOrReplace(this.client, player, guildConfig);
 
         if (!this.isCurrent(player) || player.queue.current !== track) return;
+        this.panels.startAutoTick(this.client, player, guildConfig);
         if (guildConfig?.vcStatusEnabled !== false && player.voiceChannelId && track?.info?.title) {
           const status = `Playing: ${track.info.title}${track.info.author ? ` - ${track.info.author}` : ''}`;
           await updateVoiceChannelStatus(this.client, player.voiceChannelId, status);
+        }
+      });
+
+      this.lavalink.on('playerPaused', (player) => {
+        if (player?.guildId) this.panels.stopAutoTick(player.guildId);
+      });
+      this.lavalink.on('playerResumed', (player) => {
+        if (player && this.isCurrent(player) && !player.paused && player.queue?.current && !player.queue.current.info?.isStream) {
+          this.panels.startAutoTick(this.client, player);
         }
       });
 
@@ -970,6 +1094,7 @@ export class MusicManager {
     const current = this.getPlayer(player.guildId);
     if (current && current !== player) return;
     this.clearIdleTimer(player.guildId);
+    this.panels.stopAutoTick(player.guildId);
     void this.panels.retirePanel(this.client, player.guildId);
     if (channelId) void clearVoiceChannelStatus(this.client, channelId);
   }
@@ -1218,16 +1343,24 @@ export class MusicManager {
       }
       return wasIdle;
     });
-    if (!started && this.isCurrent(player)) await this.panels.refresh(this.client, player, guildConfig);
+    if (!started && this.isCurrent(player)) {
+      await this.panels.sendOrReplace(this.client, player, guildConfig);
+      if (!player.paused && player.queue?.current && !player.queue.current.info?.isStream && !this.panels.hasAutoTick(player.guildId)) {
+        this.panels.startAutoTick(this.client, player, guildConfig);
+      }
+    }
     return started;
   }
 
   /**
-   * Search or resolve tracks with automatic YouTube -> SoundCloud fallback.
-   * Direct multi-source URLs (YouTube, Spotify, SoundCloud, Apple Music, Deezer)
-   * are resolved natively by the Lavalink v4 node.
+   * Search or resolve tracks with multi-source routing, direct URL resolution,
+   * Spotify oEmbed fallback, and automatic fallback to ytmsearch -> ytsearch -> scsearch.
    */
-  async searchWithFallback(player, rawQuery, requester, { deadline } = {}) {
+  async searchWithFallback(player, rawQuery, requester, {
+    deadline,
+    source = 'auto',
+    fetchImpl = globalThis.fetch,
+  } = {}) {
     const trimmed = String(rawQuery || '').trim();
     if (!trimmed) {
       return { loadType: 'empty', tracks: [], playlist: null, exception: null, fallbackUsed: null };
@@ -1259,64 +1392,147 @@ export class MusicManager {
       };
     };
 
-    const isUrl = URL_REGEX.test(trimmed);
-    const hasExplicitPrefix = EXPLICIT_SOURCE_PREFIX_REGEX.test(trimmed);
-    const isExplicitYoutube = YOUTUBE_PREFIX_REGEX.test(trimmed);
+    const isExpired = () => this.shuttingDown || (typeof deadline === 'number' && Date.now() >= deadline);
 
-    if (isUrl || (hasExplicitPrefix && !isExplicitYoutube)) {
-      try {
-        const result = await player.search({ query: trimmed, ...(isUrl && { source: 'link' }) }, requester);
-        return normalizeResult(result, null);
-      } catch (error) {
-        return { loadType: 'error', tracks: [], playlist: null, exception: { message: error?.message || String(error) }, fallbackUsed: null };
+    const runSearchChain = async (cleanQuery, sources, { overrideFallback = null } = {}) => {
+      let lastError = null;
+      let lastResult = null;
+
+      for (let idx = 0; idx < sources.length; idx += 1) {
+        const currentSource = sources[idx];
+        if (idx > 0) {
+          if (isExpired()) {
+            return { loadType: 'empty', tracks: [], playlist: null, exception: null, fallbackUsed: null };
+          }
+          if (!deadline) {
+            logger.warn(`Primary search (${sources[idx - 1]}) failed for "${cleanQuery}" (${lastError || 'empty'}); retrying via ${currentSource}`);
+          }
+        }
+
+        const fallbackTag = overrideFallback ?? (idx === 0 ? null : currentSource);
+        try {
+          const result = normalizeResult(
+            await player.search({ query: cleanQuery, source: currentSource }, requester),
+            fallbackTag,
+          );
+          if (!isSearchFailure(result)) {
+            return result;
+          }
+          lastResult = result;
+          lastError = result?.exception?.message || result?.loadType || 'empty';
+        } catch (error) {
+          lastError = error?.message || String(error);
+          lastResult = {
+            loadType: 'error',
+            tracks: [],
+            playlist: null,
+            exception: { message: lastError, severity: 'COMMON' },
+            fallbackUsed: fallbackTag,
+          };
+        }
       }
-    }
 
-    // Default YouTube search (or explicit ytsearch:/ytmsearch:) with SoundCloud fallback
-    const cleanQuery = isExplicitYoutube ? trimmed.replace(YOUTUBE_PREFIX_REGEX, '').trim() : trimmed;
-    if (!cleanQuery) {
-      return { loadType: 'empty', tracks: [], playlist: null, exception: null, fallbackUsed: null };
-    }
-    const primarySource = isExplicitYoutube
-      ? trimmed.slice(0, trimmed.indexOf(':')).toLowerCase()
-      : 'ytsearch';
-
-    let primaryError = null;
-    try {
-      const primaryResult = normalizeResult(
-        await player.search({ query: cleanQuery, source: primarySource }, requester),
-        null,
-      );
-      if (!isSearchFailure(primaryResult)) {
-        return primaryResult;
-      }
-      primaryError = primaryResult?.exception?.message || primaryResult?.loadType || 'empty';
-    } catch (error) {
-      primaryError = error?.message || String(error);
-    }
-
-    // Do not start a fallback lookup or log partial input after autocomplete expires.
-    if (this.shuttingDown || Date.now() >= deadline) return { loadType: 'empty', tracks: [], playlist: null, exception: null, fallbackUsed: null };
-    if (!deadline) logger.warn(`Primary search (${primarySource}) failed for "${cleanQuery}" (${primaryError}); retrying via scsearch`);
-
-    try {
-      const fallbackResult = normalizeResult(
-        await player.search({ query: cleanQuery, source: 'scsearch' }, requester),
-        'scsearch',
-      );
-      return fallbackResult;
-    } catch (fallbackError) {
-      return {
-        loadType: 'error',
+      return lastResult ?? {
+        loadType: lastError ? 'error' : 'empty',
         tracks: [],
         playlist: null,
-        exception: {
-          message: fallbackError?.message || primaryError || 'Search failed on all sources.',
-          severity: 'COMMON',
-        },
-        fallbackUsed: 'scsearch',
+        exception: lastError ? { message: lastError, severity: 'COMMON' } : null,
+        fallbackUsed: overrideFallback ?? (sources.length > 1 ? sources[sources.length - 1] : null),
+      };
+    };
+
+    // 1. Direct HTTP(S) URL: pass straight to Lavalink without search prefixes
+    const parsedUrl = parseHttpUrl(trimmed);
+    if (parsedUrl) {
+      let directResult;
+      try {
+        directResult = normalizeResult(
+          await player.search({ query: trimmed, source: 'link' }, requester),
+          null,
+        );
+        if (!isSearchFailure(directResult)) {
+          return directResult;
+        }
+      } catch (error) {
+        directResult = {
+          loadType: 'error',
+          tracks: [],
+          playlist: null,
+          exception: { message: error?.message || String(error) },
+          fallbackUsed: null,
+        };
+      }
+
+      // Spotify oEmbed fallback (strictly open.spotify.com, <= 3s timeout) when node lacks LavaSrc
+      if (parsedUrl.hostname.toLowerCase() === 'open.spotify.com' && !parsedUrl.username && !parsedUrl.password && !isExpired()) {
+        const remaining = typeof deadline === 'number'
+          ? Math.min(SPOTIFY_OEMBED_TIMEOUT_MS, deadline - Date.now())
+          : SPOTIFY_OEMBED_TIMEOUT_MS;
+        if (remaining > 50) {
+          const meta = await resolveSpotifyOembed(trimmed, { timeoutMs: remaining, fetchImpl });
+          if (meta?.query && !isExpired()) {
+            const oembedResult = await runSearchChain(meta.query, ['ytmsearch', 'ytsearch', 'scsearch'], {
+              overrideFallback: 'spotify_oembed',
+            });
+            if (!isSearchFailure(oembedResult)) {
+              return { ...oembedResult, fallbackUsed: 'spotify_oembed', resolvedTitle: meta.title };
+            }
+          }
+        }
+      }
+
+      return {
+        ...directResult,
+        unsupportedSource: true,
+        sourceLabel: describeUrlSource(parsedUrl),
       };
     }
+
+    // 2. Explicit source prefix in query (e.g. ytsearch:, ytmsearch:, spsearch:, amsearch:, dzsearch:, scsearch:)
+    if (EXPLICIT_SOURCE_PREFIX_REGEX.test(trimmed)) {
+      const colonIdx = trimmed.indexOf(':');
+      const explicitPrefix = trimmed.slice(0, colonIdx).toLowerCase();
+      const cleanQuery = trimmed.slice(colonIdx + 1).trim();
+      if (!cleanQuery) {
+        return { loadType: 'empty', tracks: [], playlist: null, exception: null, fallbackUsed: null };
+      }
+
+      if (LAVASRC_PREFIXES.has(explicitPrefix)) {
+        return runSearchChain(cleanQuery, [explicitPrefix, 'ytmsearch', 'ytsearch', 'scsearch']);
+      }
+      if (YOUTUBE_PREFIX_REGEX.test(trimmed)) {
+        return runSearchChain(cleanQuery, [explicitPrefix, 'scsearch']);
+      }
+
+      try {
+        const result = await player.search({ query: trimmed }, requester);
+        return normalizeResult(result, null);
+      } catch (error) {
+        return {
+          loadType: 'error',
+          tracks: [],
+          playlist: null,
+          exception: { message: error?.message || String(error) },
+          fallbackUsed: null,
+        };
+      }
+    }
+
+    // 3. Plain text query routed via optional `source` selector
+    const sourceKey = Object.hasOwn(MUSIC_SEARCH_SOURCES, source) ? source : 'auto';
+    let chain;
+    if (sourceKey === 'auto' || sourceKey === 'youtube') {
+      chain = ['ytsearch', 'scsearch'];
+    } else if (sourceKey === 'youtubemusic') {
+      chain = ['ytmsearch', 'ytsearch', 'scsearch'];
+    } else if (sourceKey === 'soundcloud') {
+      chain = ['scsearch'];
+    } else {
+      // LavaSrc sources (spotify -> spsearch, applemusic -> amsearch, deezer -> dzsearch)
+      chain = [MUSIC_SEARCH_SOURCES[sourceKey].prefix, 'ytmsearch', 'ytsearch', 'scsearch'];
+    }
+
+    return runSearchChain(trimmed, chain);
   }
 
   async handleAutoplay(player, lastTrack) {
@@ -1536,6 +1752,7 @@ export class MusicManager {
 
   async shutdown() {
     this.shuttingDown = true;
+    this.panels.stopAllAutoTicks();
 
     for (const timer of this.idleTimers.values()) clearTimeout(timer);
     this.idleTimers.clear();

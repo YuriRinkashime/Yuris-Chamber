@@ -141,7 +141,7 @@ test('v4.2.1 | a listener can queue from voice and stage chats under both kinds 
   assert.equal(evaluateMusicAccess({ action: 'skip', player, member: listener }).allowed, false);
   await command.execute(i);
   assert.equal(queued.length, 1);
-  assert.match(i.response.content, /Queued/);
+  assert.match(i.response.content, /Added \*\*Song\*\* to queue \(#1\)/);
 });
 
 test('v4.2.1 | 24/7 recovery waits for both gateway packets, survives intentional leave and preserves playback', async () => {

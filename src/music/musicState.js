@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 export const DEFAULT_VOLUME = 60;
-export const MIN_VOLUME = 1;
+export const MIN_VOLUME = 0;
 export const MAX_VOLUME = 100;
 export const MAX_PLAYLISTS_PER_USER = 10;
 export const MAX_TRACKS_PER_PLAYLIST = 100;
