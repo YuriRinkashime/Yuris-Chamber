@@ -1,7 +1,8 @@
 // guildConfig.js — the only module that should read/write guild configuration.
 
 import { GUILD_CONFIG_DEFAULTS } from '../../config/guild/guildConfigDefaults.js';
-import { readGuildConfig, writeGuildConfig } from '../../utils/database/guildConfigStorage.js';
+import { readGuildConfig, unwrapReplitData, writeGuildConfig } from '../../utils/database/guildConfigStorage.js';
+import { getGuildConfigKey } from '../../utils/database/keys.js';
 import { normalizeGuildConfig, validateGuildConfigOrThrow } from '../../utils/schemas.js';
 import { createError, ErrorTypes, wrapServiceBoundary } from '../../utils/errorHandler.js';
 
@@ -28,10 +29,13 @@ export const setGuildConfig = wrapServiceBoundary(async function setGuildConfig(
 });
 
 export const updateGuildConfig = wrapServiceBoundary(async function updateGuildConfig(client, guildId, updates, context = {}) {
-    const currentConfig = await readGuildConfig(client, guildId, context);
-    const merged = { ...currentConfig, ...updates };
-    const normalized = normalizeGuildConfig(merged, GUILD_CONFIG_DEFAULTS);
-    return await writeGuildConfig(client, guildId, normalized, context);
+    // Recompute nested changes against the winning revision on a MongoDB retry.
+    return client.db.updateAtomic(getGuildConfigKey(guildId), raw => {
+        const current = normalizeGuildConfig(unwrapReplitData(raw), GUILD_CONFIG_DEFAULTS);
+        const patch = typeof updates === 'function' ? updates(current) : updates;
+        if (patch === undefined) return;
+        return validateGuildConfigOrThrow({ ...current, ...patch }, { guildId, ...context });
+    });
 }, {
     service: 'guildConfigService',
     operation: 'updateGuildConfig',

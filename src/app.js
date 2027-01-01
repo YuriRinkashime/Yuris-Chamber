@@ -1,5 +1,7 @@
 import { Client, Collection, Events, Options, GatewayIntentBits, Partials } from 'discord.js';
 import cron from 'node-cron';
+import { stopTaskTimers, trackTask } from './utils/taskTimers.js';
+import { stopTempVcTimers } from './services/tempVcService.js';
 import { ExpiringMap } from './utils/expiringMap.js';
 import config from './config/application.js';
 import { validateConfig } from './config/bot.js';
@@ -60,6 +62,7 @@ export default class YurisChamber extends Client {
     this.db = db;
     this.music = null;
     this.jobs = [];
+    this.activeJobs = new Set();
     this.exit = exit;
     this.exitCode = 0;
 
@@ -117,7 +120,11 @@ export default class YurisChamber extends Client {
       ['rank_auto_sync', '*/15 * * * *', runRankAutoSync],
       ['cooldown_sweep', '* * * * *', client => client.cooldowns.sweep()],
     ]) {
-      this.jobs.push(cron.schedule(schedule, runSafeTask(name, () => task(this)), { noOverlap: true }));
+      const run = runSafeTask(name, () => task(this));
+      this.jobs.push(cron.schedule(schedule, async () => {
+        if (this.stopping) return;
+        return trackTask(this, run());
+      }, { noOverlap: true }));
     }
   }
 
@@ -138,10 +145,13 @@ export default class YurisChamber extends Client {
         this.exitCode = 1;
       }
     };
+    stopTaskTimers(this);
+    stopTempVcTimers();
     await Promise.all(this.jobs.map(job => cleanup('cron job', () => job.stop())));
     if (this.music) {
       await cleanup('music', () => this.music.shutdown());
     }
+    await Promise.allSettled(this.activeJobs);
     await cleanup('Discord', () => this.destroy());
     await cleanup('database', () => this.db.close());
     shutdownLog('Bot stopped.');

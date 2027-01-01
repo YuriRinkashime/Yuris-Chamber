@@ -1,5 +1,5 @@
 import { logger } from '../../utils/logger.js';
-import { getLevelingConfig, getUserLevelData, saveLevelingConfig } from './leveling.js';
+import { getLevelingConfig, getUserLevelData, updateLevelRewards } from './leveling.js';
 
 import { getUserLevelPrefix } from '../../utils/database/keys.js';
 
@@ -71,24 +71,29 @@ export async function reconcileLevelRoles(client, guildId = null) {
             const rewards = { ...(cfg.roleRewards || {}) };
             if (Object.keys(rewards).length === 0) continue;
 
-            let configChanged = false;
+            const missing = [];
 
             for (const [level, roleId] of Object.entries(rewards)) {
                 const role =
-                    guild.roles.cache.get(roleId) || (await guild.roles.fetch(roleId).catch(() => null));
+                    guild.roles.cache.get(roleId) || (await guild.roles.fetch(roleId));
                 if (!role) {
                     delete rewards[level];
-                    configChanged = true;
-                    summary.prunedRewardEntries += 1;
-                    logger.warn(
-                        `Removed missing level ${level} reward role ${roleId} from config in guild ${guild.id}`,
-                    );
+                    missing.push([level, roleId]);
                 }
             }
 
-            if (configChanged) {
-                cfg.roleRewards = rewards;
-                await saveLevelingConfig(client, guild.id, cfg);
+            if (missing.length) {
+                // An admin may have replaced a missing role during the Discord lookup.
+                let pruned;
+                await updateLevelRewards(client, guild.id, current => {
+                    pruned = missing.filter(([level, id]) => current[level] === id);
+                    for (const [level] of pruned) delete current[level];
+                    return pruned.length > 0;
+                });
+                summary.prunedRewardEntries += pruned.length;
+                for (const [level, roleId] of pruned) {
+                    logger.warn(`Removed missing level ${level} reward role ${roleId} from config in guild ${guild.id}`);
+                }
             }
 
             if (Object.keys(rewards).length === 0) continue;

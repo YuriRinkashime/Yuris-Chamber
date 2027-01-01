@@ -1,6 +1,21 @@
-import { InteractionContextType, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
-import { prepareMusicCommand, checkMusicCommandAccess } from '../../music/helpers.js';
+import { InteractionContextType, SlashCommandBuilder } from 'discord.js';
+import { setTimeout as delay } from 'node:timers/promises';
+import { prepareMusicCommand, checkQueueAccess, searchNode } from '../../music/helpers.js';
+import { buildErrorCard } from '../../utils/componentsV2.js';
+import { ExpiringMap } from '../../utils/expiringMap.js';
 import { formatTrackDuration } from '../../music/controlPanel.js';
+
+const suggestions = new ExpiringMap(256);
+const pending = new ExpiringMap(256);
+
+function trackChoice({ info }) {
+  const title = String(info?.title || 'Unknown').slice(0, 65);
+  const author = String(info?.author || '').slice(0, 25);
+  return {
+    name: author ? `${title} - ${author}` : title,
+    value: info?.uri && info.uri.length <= 100 ? info.uri : `${title} ${author}`.trim(),
+  };
+}
 
 export default {
   slashOnly: true,
@@ -15,76 +30,56 @@ export default {
       .setMaxLength(300)
       .setAutocomplete(true)),
 
-  async autocomplete(interaction, client) {
-    const focused = interaction.options.getFocused().trim();
-    if (!focused || focused.length < 2 || /^https?:\/\//i.test(focused)) {
+  async autocomplete(i, client = i.client) {
+    const query = i.options.getFocused().trim();
+    const key = `${i.guildId}:${i.user?.id}`;
+    pending.delete(key);
+    const deadline = Math.min(Date.now(), i.createdTimestamp ?? Date.now()) + 2150;
+    if (query.length < 3 || /^https?:\/\//i.test(query) || deadline <= Date.now() + 100) return [];
+    let timer;
+    try {
+      const music = client?.music;
+      if (!music?.useable) return [];
+      const node = searchNode(music, i.guildId);
+      if (!node) return [];
+      const cached = suggestions.get(query);
+      if (cached?.node === node) return cached.choices;
+      const request = { expiresAt: deadline };
+      pending.set(key, request);
+      await delay(90);
+      if (pending.get(key) !== request || !music.useable) return [];
+      const result = await Promise.race([
+        music.searchWithFallback(node, query, i.user, { deadline }),
+        new Promise(resolve => { timer = setTimeout(resolve, deadline - Date.now()); }),
+      ]);
+      if (pending.get(key) !== request || !result?.tracks?.length) return [];
+      const choices = result.tracks.slice(0, 8).map(trackChoice);
+      suggestions.set(query, { node, choices, expiresAt: Date.now() + 15_000 });
+      return choices;
+    } catch {
       return [];
+    } finally {
+      clearTimeout(timer);
     }
-
-    const music = client?.music;
-    if (!music?.useable) {
-      return [];
-    }
-
-    const node = music.getHealthyNodes()[0];
-    if (!node || typeof node.search !== 'function') {
-      return [];
-    }
-
-    const result = await music.searchWithFallback(node, focused, interaction.user);
-    return (result.tracks || []).slice(0, 5).map((track) => {
-      const title = String(track.info?.title || 'Unknown').slice(0, 65);
-      const author = String(track.info?.author || '').slice(0, 25);
-      const label = author ? `${title} - ${author}` : title;
-      const value = track.info?.uri && track.info.uri.length <= 100
-        ? track.info.uri
-        : `${title} ${author}`.trim().slice(0, 100);
-      return {
-        name: label.slice(0, 100),
-        value,
-      };
-    });
   },
 
   async execute(interaction) {
     if (!await prepareMusicCommand(interaction)) return;
-
-    const check = await checkMusicCommandAccess(interaction, {
-      action: 'play',
-      requirePlayer: false,
-      requireVoiceChannel: true,
-      requireDj: false,
-    });
-    if (!check.ok) {
-      return interaction.editReply({ content: check.reason });
-    }
-
-    const voiceChannel = interaction.member?.voice?.channel;
-    const botMember = interaction.guild?.members?.me;
-    if (voiceChannel && botMember && typeof voiceChannel.permissionsFor === 'function') {
-      const perms = voiceChannel.permissionsFor(botMember);
-      if (perms && (!perms.has(PermissionFlagsBits.Connect) || !perms.has(PermissionFlagsBits.Speak))) {
-        return interaction.editReply({
-          content: 'I need **Connect** and **Speak** permissions in your voice channel.',
-        });
-      }
-    }
+    const check = await checkQueueAccess(interaction);
+    if (!check.ok) return interaction.editReply(buildErrorCard('Playback unavailable', check.reason, 'Check your voice channel and retry /play.'));
 
     const { music, guildMusicConfig } = check;
     const query = interaction.options.getString('query', true).trim();
     const player = await music.getOrCreatePlayer({
       guildId: interaction.guildId,
-      voiceChannelId: interaction.member.voice.channelId ?? voiceChannel?.id,
+      voiceChannelId: check.voiceChannelId,
       textChannelId: interaction.channelId,
     });
 
     const result = await music.searchWithFallback(player, query, interaction.user);
     if (!result || result.loadType === 'error' || result.loadType === 'empty' || !result.tracks?.length) {
       if (!player.queue.current && !guildMusicConfig?.stay247?.enabled) music.scheduleIdleDisconnect(player.guildId);
-      const detail = result?.exception?.message ? ` (${String(result.exception.message).slice(0, 500)})` : '';
-      return interaction.editReply({
-        content: `No playable tracks found for **${query.slice(0, 100)}**${detail}.`,
-      });
+      return interaction.editReply(buildErrorCard('No playable tracks', 'The audio node returned no matches.', 'Try /search with the title and artist or use a direct link.'));
     }
 
     if (result.loadType === 'playlist') {

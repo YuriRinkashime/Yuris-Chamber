@@ -1,10 +1,13 @@
 import { InteractionContextType, MessageFlags, SlashCommandBuilder } from 'discord.js';
 import { choices, RANKS } from '../../config/valorant.js';
+import { getLinkedRank } from '../../services/rankLinkService.js';
+import { rankTier } from '../../services/rankRoles.js';
 import {
   LFG_MODES,
   PARTY_LIMIT,
   PARTY_TTL,
   inferLfgMode,
+  isRankedChannel,
   partyCard,
 } from '../../services/lfg.js';
 
@@ -42,15 +45,24 @@ export default {
 
   async execute(interaction) {
     const { client, options, guildId, channelId, channel, id, user } = interaction;
-    const deny = (content) => interaction.reply({ content, flags: MessageFlags.Ephemeral });
+    const deny = content => interaction.deferred
+      ? interaction.editReply({ content })
+      : interaction.reply({ content, flags: MessageFlags.Ephemeral });
     if (!guildId) return deny('Use this command in a server.');
 
     const slots = options.getInteger('slots', true);
     if (!Number.isInteger(slots) || slots < 1 || slots > 4) return deny('Choose 1–4 open slots.');
 
     const mode = options.getString('mode') || inferLfgMode(channel?.name);
-    const rawMin = options.getString('min_rank');
+    let rawMin = options.getString('min_rank');
     const rawMax = options.getString('max_rank');
+
+    if (client.db && !rawMin && mode === 'Competitive' && isRankedChannel(channel?.name)) {
+      await interaction.deferReply();
+      const saved = await getLinkedRank(client, guildId, user.id);
+      const tier = rankTier(saved?.lastRank);
+      if (RANKS.includes(tier) && (!rawMax || RANKS.indexOf(tier) <= RANKS.indexOf(rawMax))) rawMin = tier;
+    }
 
     let minRank = null;
     let maxRank = null;
@@ -86,8 +98,10 @@ export default {
 
     parties.set(id, party);
     try {
-      const response = await interaction.reply({ ...partyCard(party), withResponse: true });
-      party.messageId = response.resource.message.id;
+      const message = interaction.deferred
+        ? await interaction.editReply(partyCard(party, null, { edit: true }))
+        : (await interaction.reply({ ...partyCard(party), withResponse: true })).resource.message;
+      party.messageId = message.id;
       party.busy = false;
     } catch (error) {
       parties.delete(id);

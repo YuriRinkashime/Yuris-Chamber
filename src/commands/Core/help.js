@@ -1,4 +1,5 @@
 import { logger } from '../../utils/logger.js';
+import { scheduleTask } from '../../utils/taskTimers.js';
 import {
     SlashCommandBuilder,
     MessageFlags,
@@ -92,6 +93,8 @@ export async function createInitialHelpMenu(client, { edit = false, interaction 
         [
             '**Useful Commands**',
             '`/help` — This menu',
+            '`/profile [user]` — XP, birthday and saved VALORANT rank',
+            '`/search <query>` — Pick a track to queue in voice',
             '`/birthday set|view|remove` — Birthday & age roles',
             '`/rankupdate` — Change Valorant rank role',
             '`/ranklink link|sync` — Link a Riot ID, sync roles, or use Rank Hub',
@@ -104,7 +107,7 @@ export async function createInitialHelpMenu(client, { edit = false, interaction 
             ...(staff ? [
                 '',
                 '**Staff**',
-                '`/channelrules` · `/ranklink panel|autosync|setrole|roles` · `/setroles` · `/serveraudit` · `/tempvc setup` · `/channellock`',
+                '`/channelrules` · `/logging` · `/levelrewards` · `/ranklink panel|autosync|setrole|roles` · `/setroles` · `/serveraudit` · `/tempvc setup` · `/channellock`',
             ] : []),
         ].join('\n'),
         1500,
@@ -161,7 +164,7 @@ export default {
 
         if (!await InteractionHelper.safeEditReply(interaction, payload)) return;
 
-        setTimeout(async () => {
+        scheduleTask(client, async () => {
             try {
                 if (!InteractionHelper.isInteractionValid(interaction)) {
                     return;
@@ -181,6 +184,6 @@ export default {
             } catch (error) {
                 logger.debug('Help menu close edit failed (interaction may have expired):', error?.message);
             }
-        }, HELP_MENU_TIMEOUT_MS).unref?.();
+        }, HELP_MENU_TIMEOUT_MS);
     },
 };

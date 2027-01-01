@@ -1,4 +1,5 @@
 import { Mutex } from '../utils/mutex.js';
+import { trackTask } from '../utils/taskTimers.js';
 import { isServerAdmin } from '../utils/permissionGuard.js';
 import { getBotOwners } from '../config/bot.js';
 import {
@@ -7,6 +8,16 @@ import {
   ButtonBuilder,
   ButtonStyle,
 } from 'discord.js';
+import {
+  buildV2Payload,
+  createContainer,
+  isLegacyV2EditError,
+  isLegacyV2Message,
+  renderProgressBar,
+  separator,
+  textDisplay,
+  truncateText,
+} from '../utils/componentsV2.js';
 import { logger } from '../utils/logger.js';
 
 const ACTIVE_KEY = 'polls:active';
@@ -17,8 +28,7 @@ function pollKey(pollId) {
 }
 
 function bar(pct, width = 10) {
-  const filled = Math.round((Math.max(0, Math.min(100, pct)) / 100) * width);
-  return '█'.repeat(filled) + '░'.repeat(width - filled);
+  return renderProgressBar(pct, 100, width, { filledChar: '▰', emptyChar: '▱' });
 }
 
 export function getPollStats(poll) {
@@ -66,7 +76,6 @@ export async function listActivePolls(client, { verifyDiscord = false } = {}) {
   if (!client?.db) return [];
   const ids = (await client.db.get(ACTIVE_KEY, [])) || [];
   const out = [];
-  // Parallel verify (fast) when requested
   const loaded = [];
   for (const id of ids) {
     const p = await getPoll(client, id);
@@ -155,7 +164,7 @@ export function buildOwnerPollCard(poll, { note = null } = {}) {
       : '—';
 
   return new EmbedBuilder()
-    .setColor(poll.ended ? 0x0fdda3 : 0xff4655)
+    .setColor(poll.ended ? 0x2ecc71 : 0xff4655)
     .setTitle(
       poll.ended
         ? `📊 Poll ended · ${poll.question}`
@@ -189,6 +198,50 @@ export function buildOwnerControlButtons(poll) {
   ];
 }
 
+export function buildOwnerPollV2Payload(poll, { note = null, edit = false } = {}) {
+  const { options, total, winners, max } = getPollStats(poll);
+  const lines = options.map((o, i) => {
+    const pct = total ? Math.round((o.votes / total) * 100) : 0;
+    return `**${i + 1}.** ${o.label}\n\`${bar(pct)}\` **${o.votes}** (${pct}%)`;
+  });
+
+  let result = '';
+  if (poll.ended) {
+    if (max === 0) result = '\n\n**Result:** No votes.';
+    else if (winners.length === 1) result = `\n\n🏆 **Winner:** ${winners[0]} (${max})`;
+    else result = `\n\n🤝 **Tie:** ${winners.join(', ')} (${max} each)`;
+  }
+
+  const status = poll.ended
+    ? '🔒 Closed'
+    : poll.endsAt
+      ? `⏱️ Ends <t:${Math.floor(poll.endsAt / 1000)}:R>`
+      : '🗳️ Open';
+
+  const parts = [
+    textDisplay(
+      `### ${poll.ended ? '🔒 Poll Ended' : '📊 Owner Poll Live View'} · ${truncateText(poll.question, 200)}${note ? `\n*${truncateText(note, 120)}*` : ''}`,
+      360,
+    ),
+    separator(),
+    textDisplay(`${lines.join('\n\n')}${result}`, 2600),
+    textDisplay(`${status}  ·  🗳️ **${total}** total vote${total === 1 ? '' : 's'}  ·  <#${poll.channelId}>`, 240),
+  ];
+
+  const controls = buildOwnerControlButtons(poll);
+  if (controls.length) {
+    parts.push(separator(), ...controls);
+  }
+  parts.push(textDisplay('-# Owner card · updates in place', 100));
+
+  const container = createContainer({
+    accentColor: poll.ended ? 'success' : 'valorant',
+    components: parts,
+  });
+
+  return buildV2Payload(container, { edit, allowedMentions: { parse: [] } });
+}
+
 export function upsertOwnerPollCard(client, poll, options = {}) {
   return Mutex.runExclusive('poll-card:' + poll.id, async () => {
     const latest = await getPoll(client, poll.id);
@@ -202,8 +255,6 @@ async function updateCard(client, poll, { note = null }) {
 
   poll.ownerNotify = poll.ownerNotify || {};
   const original = JSON.stringify(poll.ownerNotify);
-  const embed = buildOwnerPollCard(poll, { note });
-  const components = buildOwnerControlButtons(poll);
 
   for (const ownerId of ids) {
     try {
@@ -217,14 +268,29 @@ async function updateCard(client, poll, { note = null }) {
           ? await dm.messages.fetch(existingId).catch(() => null)
           : null;
         if (msg) {
-          await msg.edit({ embeds: [embed], components });
+          if (isLegacyV2Message(msg)) {
+            await msg.edit({
+              embeds: [buildOwnerPollCard(poll, { note })],
+              components: buildOwnerControlButtons(poll),
+            });
+          } else {
+            try {
+              await msg.edit(buildOwnerPollV2Payload(poll, { note, edit: true }));
+            } catch (error) {
+              if (!isLegacyV2EditError(error, msg)) throw error;
+              await msg.edit({
+                embeds: [buildOwnerPollCard(poll, { note })],
+                components: buildOwnerControlButtons(poll),
+              });
+            }
+          }
           continue;
         }
         delete poll.ownerNotify[ownerId];
       }
 
       const sent = await user
-        .send({ embeds: [embed], components })
+        .send(buildOwnerPollV2Payload(poll, { note }))
         .catch(() => null);
       if (sent) poll.ownerNotify[ownerId] = sent.id;
     } catch (e) {
@@ -237,8 +303,7 @@ async function updateCard(client, poll, { note = null }) {
     current ? { ...current, ownerNotify: poll.ownerNotify } : undefined);
 }
 
-
-/** Public poll embed */
+/** Legacy public poll embed (kept for safe editing of pre-V2 poll messages) */
 export function buildPollEmbed(poll, { final = false } = {}) {
   const { options, total, winners, max } = getPollStats(poll);
   const reveal = final || poll.ended === true;
@@ -280,7 +345,7 @@ export function buildPollEmbed(poll, { final = false } = {}) {
     : "Yuri's Chamber · votes hidden until end · change vote anytime";
 
   return new EmbedBuilder()
-    .setColor(reveal ? 0x0fdda3 : 0xff4655)
+    .setColor(reveal ? 0x2ecc71 : 0xff4655)
     .setTitle(reveal ? `Poll closed · ${poll.question}` : `📊 ${poll.question}`)
     .setDescription(lines.join('\n\n') + winnerLine)
     .addFields(
@@ -331,7 +396,8 @@ export function buildPollText(poll, { final = false } = {}) {
   return `${head}\n\n${lines.join('\n')}${foot}`.slice(0, 2000);
 }
 
-export function buildPollMessagePayload(poll, { final = false, disabled = false } = {}) {
+/** Legacy (pre-V2) poll message payload used strictly as fallback when editing old messages. */
+export function buildLegacyPollMessagePayload(poll, { final = false, disabled = false } = {}) {
   const style = (poll.displayStyle || 'embed').toLowerCase();
   const components = buildPollButtons(poll, disabled || poll.ended === true);
   if (style === 'text') {
@@ -345,6 +411,77 @@ export function buildPollMessagePayload(poll, { final = false, disabled = false 
     };
   }
   return { content: null, embeds: [buildPollEmbed(poll, { final })], components };
+}
+
+/** Primary Components V2 public poll card payload. */
+export function buildPollMessagePayload(poll, { final = false, disabled = false, edit = false } = {}) {
+  const { options, total, winners, max } = getPollStats(poll);
+  const reveal = final || poll.ended === true;
+  const showCounts = reveal || poll.showCounts === true;
+
+  const optionLines = options.map((o, i) => {
+    const pct = total ? Math.round((o.votes / total) * 100) : 0;
+    if (showCounts) {
+      let prefix = `**${i + 1}.**`;
+      if (reveal && max > 0 && o.votes === max) {
+        if (poll.resolvedWinner && poll.resolvedWinner === o.label) prefix = '🏆';
+        else if (winners.length === 1) prefix = '🏆';
+        else prefix = '🤝';
+      }
+      return `${prefix} **${truncateText(o.label, 80)}**\n\`${bar(pct)}\` **${o.votes}** · ${pct}%`;
+    }
+    return `**${i + 1}.** ${truncateText(o.label, 80)}`;
+  });
+
+  let resultLine = '';
+  if (reveal) {
+    if (max === 0) {
+      resultLine = '\n\n**Result:** No votes cast.';
+    } else if (poll.resolvedWinner) {
+      resultLine = `\n\n🏆 **Winner: ${poll.resolvedWinner}** (${max} vote${max === 1 ? '' : 's'}${poll.tieBreakApplied ? ' · tie-break' : ''})`;
+    } else if (winners.length === 1) {
+      resultLine = `\n\n🏆 **Winner: ${winners[0]}** (${max} vote${max === 1 ? '' : 's'})`;
+    } else {
+      resultLine = `\n\n🤝 **Tie:** ${winners.join(' · ')} (${max} each)`;
+    }
+  }
+
+  const timeMeta = reveal
+    ? (poll.endedAt ? `🔒 Closed <t:${Math.floor(poll.endedAt / 1000)}:f>` : '🔒 Closed')
+    : (poll.endsAt
+      ? `⏱️ Ends <t:${Math.floor(poll.endsAt / 1000)}:R> (<t:${Math.floor(poll.endsAt / 1000)}:f>)`
+      : '🗳️ Open');
+
+  const voteMeta = `🗳️ **${total}** total vote${total === 1 ? '' : 's'}`;
+  const statusMeta = reveal ? 'Status: **Closed**' : (showCounts ? 'Mode: **Live counts**' : 'Mode: **Hidden until close**');
+
+  const voteRows = buildPollButtons(poll, disabled || reveal);
+  const controlRows = reveal ? [] : buildOwnerControlButtons(poll);
+
+  const footerText = reveal
+    ? 'BANORANT CAFE Polls · Final results'
+    : showCounts
+      ? 'BANORANT CAFE Polls · Live vote counts · Click any option to vote or change vote'
+      : 'BANORANT CAFE Polls · Votes hidden until close · Change vote anytime';
+
+  const container = createContainer({
+    accentColor: reveal ? 'success' : 'valorant',
+    components: [
+      textDisplay(
+        `### ${reveal ? '🔒 Poll Closed' : '📊 Poll'} · ${truncateText(poll.question, 200)}`,
+        260,
+      ),
+      separator(),
+      textDisplay(`${optionLines.join('\n\n')}${resultLine}`, 2600),
+      textDisplay(`${timeMeta}\n${voteMeta}  ·  ${statusMeta}`, 300),
+      separator(),
+      ...voteRows,
+      ...controlRows,
+      textDisplay(`-# ${footerText}`, 160),
+    ],
+  });
+
+  return buildV2Payload(container, { edit, allowedMentions: { parse: [] } });
 }
 
 export function buildPollButtons(poll, disabled = false) {
@@ -377,12 +514,23 @@ export function buildPollButtons(poll, disabled = false) {
     );
   });
   if (row.components.length) rows.push(row);
-  // Owners receive separate edit and end controls in DMs.
   return rows;
 }
 
 function permanentlyMissing(error) {
   return error?.code === 10003 || error?.code === 10008;
+}
+
+async function editPollMessageSafe(msg, poll, { final = false } = {}) {
+  if (isLegacyV2Message(msg)) {
+    return msg.edit(buildLegacyPollMessagePayload(poll, { final }));
+  }
+  try {
+    return await msg.edit(buildPollMessagePayload(poll, { final, edit: true }));
+  } catch (error) {
+    if (!isLegacyV2EditError(error, msg)) throw error;
+    return msg.edit(buildLegacyPollMessagePayload(poll, { final }));
+  }
 }
 
 // False means confirmed deletion. Other errors leave the record retryable.
@@ -392,7 +540,7 @@ export async function syncPollMessage(client, poll) {
     const channel = await client.channels.fetch(poll.channelId);
     if (!channel?.isTextBased?.()) throw new Error('Poll channel unavailable');
     const msg = await channel.messages.fetch(poll.messageId);
-    await msg.edit(buildPollMessagePayload(poll, { final: poll.ended }));
+    await editPollMessageSafe(msg, poll, { final: poll.ended });
     return true;
   } catch (error) {
     if (permanentlyMissing(error)) return false;
@@ -448,7 +596,6 @@ export async function purgePollIfMessageMissing(client, poll) {
   await deletePoll(client, poll.id);
   return true;
 }
-
 
 /** Check if member can manage this poll */
 export function canManagePoll(interaction) {
@@ -575,9 +722,18 @@ export function votePoll(client, pollId, optionId, interaction) {
       return current;
     });
     if (!poll) return error;
-    upsertOwnerPollCard(client, poll).catch(() => {});
+    if (!client.stopping) trackTask(client, upsertOwnerPollCard(client, poll)).catch(() => {});
     try {
-      await interaction.editReply(buildPollMessagePayload(poll));
+      if (isLegacyV2Message(interaction.message)) {
+        await interaction.editReply(buildLegacyPollMessagePayload(poll));
+      } else {
+        try {
+          await interaction.editReply(buildPollMessagePayload(poll, { edit: true }));
+        } catch (v2Error) {
+          if (!isLegacyV2EditError(v2Error, interaction.message)) throw v2Error;
+          await interaction.editReply(buildLegacyPollMessagePayload(poll));
+        }
+      }
     } catch (failure) {
       logger.warn('Poll display update failed', { code: failure.code });
       return 'Vote saved. The display could not be refreshed.';
@@ -589,7 +745,6 @@ function closePoll(poll) {
   poll.ended = true;
   poll.deliveryPending = true;
   poll.endedAt = Date.now();
-  // Always reveal counts when closed
   const { winners, max } = getPollStats(poll);
   const mode = String(poll.tieBreak || 'keep').toLowerCase();
   if (winners.length > 1 && max > 0 && (mode === 'random' || mode === 'gamble')) {

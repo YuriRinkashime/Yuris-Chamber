@@ -1,16 +1,17 @@
 import { EmbedBuilder, MessageFlags } from 'discord.js';
 import { getColor } from '../../../config/bot.js';
+import { buildErrorCard, extractV2InteractiveComponents } from '../../../utils/componentsV2.js';
 import {
   MUSIC_BUTTON_IDS,
   buildQueuePayload,
   clearVoiceChannelStatus,
 } from '../../../music/controlPanel.js';
-import { checkMusicCommandAccess, getNextRepeatMode } from '../../../music/helpers.js';
+import { checkMusicCommandAccess, getNextRepeatMode, musicError } from '../../../music/helpers.js';
 import { FETCH_FAILED_MESSAGE, NO_LYRICS_MESSAGE, fetchLyrics } from '../../../music/lyricsService.js';
 import { updateGuildMusicConfig } from '../../../music/musicState.js';
 
 function ephemeralError(interaction, content) {
-  const payload = { content, flags: MessageFlags.Ephemeral };
+  const payload = musicError(content);
   return interaction.deferred ? interaction.followUp(payload).catch(() => {}) : interaction.reply(payload);
 }
 
@@ -177,6 +178,20 @@ export default [
   },
 
   {
+    name: 'music_queue_page',
+    async execute(i, client, [page]) {
+      const valid = /^[1-9]\d*$/.test(page) && Number(page) <= 100;
+      if (!valid || (i.message?.components && !extractV2InteractiveComponents(i.message)
+        .some(button => button.custom_id === i.customId && !button.disabled))) {
+        return i.reply(buildErrorCard('Page unavailable', 'The queue has changed.', 'Open /queue again.', { ephemeral: true }));
+      }
+      const check = await checkMusicCommandAccess(i, { action: 'queue', requireVoiceChannel: false, requireDj: false });
+      if (!check.ok) return i.reply(buildErrorCard('Queue unavailable', check.reason, 'Try /queue when playback resumes.', { ephemeral: true }));
+      const { components, flags, allowedMentions } = buildQueuePayload(check.player, Number(page), 10, { edit: true });
+      return i.update({ components, flags, allowedMentions });
+    },
+  },
+  {
     name: MUSIC_BUTTON_IDS.QUEUE,
     async execute(interaction, _client, args = []) {
       const check = await checkMusicCommandAccess(interaction, {
@@ -191,8 +206,8 @@ export default [
       }
 
       const page = Number(args[0]) || 1;
-      const { components, flags } = buildQueuePayload(check.player, page, 10, { ephemeral: true });
-      return interaction.reply({ components, flags });
+      const { components, flags, allowedMentions } = buildQueuePayload(check.player, page, 10, { ephemeral: true });
+      return interaction.reply({ components, flags, allowedMentions });
     },
   },
 ];

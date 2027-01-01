@@ -2,7 +2,6 @@ import { ExpiringMap } from '../utils/expiringMap.js';
 
 const pending = new ExpiringMap(2048);
 const keyOf = interaction => interaction.guildId + ':' + interaction.user.id;
-setInterval(() => pending.sweep(), 60_000).unref();
 
 export function getPending(interaction) {
   return pending.get(keyOf(interaction)) ?? {};

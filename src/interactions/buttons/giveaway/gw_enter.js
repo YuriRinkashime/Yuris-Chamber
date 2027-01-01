@@ -1,5 +1,7 @@
 import { MessageFlags } from 'discord.js';
 import { getUserLevelData } from '../../../services/leveling/leveling.js';
+import { refreshGiveawayEntries } from '../../../services/giveawayService.js';
+import { isLegacyV2Message } from '../../../utils/componentsV2.js';
 
 export default {
   name: 'gw_enter',
@@ -63,6 +65,11 @@ export default {
       entrants.push(interaction.user.id);
       return { ...current, entrants, participants: entrants };
     });
+
+    if (result && interaction.message && typeof interaction.message.edit === 'function' && !isLegacyV2Message(interaction.message)) {
+      await refreshGiveawayEntries(client, key, interaction.message).catch(() => {});
+    }
+
     return interaction.editReply({
       content: result ? "You're in! (**" + result.entrants.length + "** entries)" : reason,
     });

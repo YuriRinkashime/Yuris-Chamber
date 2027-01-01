@@ -2,7 +2,7 @@
 
 import { EmbedBuilder } from 'discord.js';
 import { logger } from '../../utils/logger.js';
-import { getGuildConfig, setGuildConfig } from '../config/guildConfig.js';
+import { getGuildConfig, setGuildConfig, updateGuildConfig } from '../config/guildConfig.js';
 import { YurisChamberError, ErrorTypes } from '../../utils/errorHandler.js';
 import { getUserLevelKey } from '../../utils/database/keys.js';
 
@@ -146,10 +146,8 @@ export function createLeaderboardEmbed(leaderboard, guild) {
   return embed;
 }
 
-export async function getLevelingConfig(client, guildId) {
-  try {
-    const guildConfig = await getGuildConfig(client, guildId);
-    return guildConfig.leveling || {
+function defaultLevelingConfig() {
+    return {
       enabled: true,
       xpPerMessage: { min: 15, max: 25 },
       xpCooldown: 20,
@@ -162,6 +160,21 @@ export async function getLevelingConfig(client, guildId) {
       announceLevelUp: true,
       xpMultiplier: 1
     };
+}
+
+export function updateLevelRewards(client, guildId, change) {
+  return updateGuildConfig(client, guildId, current => {
+    const leveling = current.leveling || defaultLevelingConfig();
+    const roleRewards = { ...leveling.roleRewards };
+    if (change(roleRewards) === false) return;
+    return { leveling: { ...leveling, roleRewards } };
+  });
+}
+
+export async function getLevelingConfig(client, guildId) {
+  try {
+    const guildConfig = await getGuildConfig(client, guildId);
+    return guildConfig.leveling || defaultLevelingConfig();
   } catch (error) {
     logger.error(`Error getting leveling config for guild ${guildId}:`, error);
     throw error;

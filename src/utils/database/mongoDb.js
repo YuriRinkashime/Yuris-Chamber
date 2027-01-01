@@ -1,9 +1,32 @@
 import { MongoClient } from 'mongodb';
+import { setTimeout as delay } from 'node:timers/promises';
 import { logger } from '../logger.js';
 import { Mutex } from '../mutex.js';
 
 let client = null;
 let collection = null;
+const pending = new Set();
+
+async function track(operation) {
+  pending.add(operation);
+  try {
+    return await operation;
+  } finally {
+    pending.delete(operation);
+  }
+}
+
+async function readWithRetry(store, read) {
+  try {
+    return await read();
+  } catch (error) {
+    if (!['MongoNetworkTimeoutError', 'MongoServerSelectionError'].includes(error?.name)
+        || store !== collection || mongoDb.closed) throw error;
+    await delay(250);
+    if (store !== collection || mongoDb.closed) throw error;
+    return read();
+  }
+}
 
 const cache = new Map();
 const DEFAULT_TTL_MS = 30_000;
@@ -17,6 +40,7 @@ function ttlFor(key) {
 }
 
 function reportFailure(operation, error, level = 'error') {
+  if (mongoDb.closed && error?.name === 'MongoClientClosedError') return;
   const name = error?.name ?? 'UnknownError';
   const code = error?.code;
   logger[level]('MongoDB ' + operation + ' failed (' + name + ', ' + (code ?? 'unknown') + ')',
@@ -31,7 +55,8 @@ function requireCollection() {
 // Serialize local cache publication with reads and invalidate ambiguous writes.
 function withKey(key, operation, task) {
   const k = String(key);
-  return Mutex.runExclusive('mongo:' + k, async () => {
+  if (mongoDb.closed) throw new Error('Database is closing');
+  return track(Mutex.runExclusive('mongo:' + k, async () => {
     try {
       return await task(k, requireCollection());
     } catch (error) {
@@ -39,7 +64,7 @@ function withKey(key, operation, task) {
       reportFailure(operation, error);
       throw error;
     }
-  });
+  }));
 }
 
 function publish(key, value, store) {
@@ -59,6 +84,8 @@ class MongoKvStore {
       serverSelectionTimeoutMS: 8_000,
       socketTimeoutMS: 20_000,
       maxIdleTimeMS: 60_000,
+      // Keep the driver from adding extra attempts beneath readWithRetry.
+      retryReads: false,
       retryWrites: true,
     });
     client.on('topologyDescriptionChanged', ({ previousDescription, newDescription }) => {
@@ -91,6 +118,8 @@ class MongoKvStore {
   async close() {
     this.closed = true;
     const current = client;
+    // Let queued per-key work finish before the driver tears down its sockets.
+    await Promise.allSettled([...pending]);
     client = null;
     collection = null;
     cache.clear();
@@ -105,7 +134,7 @@ class MongoKvStore {
       const hit = cache.get(k);
       if (hit && hit.expiresAt > Date.now()) return structuredClone(hit.value);
       cache.delete(k);
-      const doc = await store.findOne({ _id: k });
+      const doc = await readWithRetry(store, () => store.findOne({ _id: k }));
       if (!doc) return structuredClone(defaultValue);
       if (doc.value === undefined) throw new Error('Malformed database record');
       publish(k, doc.value, store);
@@ -171,7 +200,9 @@ class MongoKvStore {
       ? { _id: { $regex: `^${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}` } }
       : {};
     try {
-      const docs = await requireCollection().find(filter).project({ _id: 1 }).toArray();
+      if (this.closed) throw new Error('Database is closing');
+      const store = requireCollection();
+      const docs = await track(readWithRetry(store, () => store.find(filter).project({ _id: 1 }).toArray()));
       return docs.map(d => d._id);
     } catch (error) {
       reportFailure('list', error);

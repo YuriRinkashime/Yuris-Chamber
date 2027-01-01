@@ -12,7 +12,7 @@ import { isPrefixRestrictedCommand } from '../src/config/commands/prefixRestrict
 import { loadCommands } from '../src/handlers/loaders/commandLoader.js';
 import interactionCreate from '../src/events/interactionCreate.js';
 import voice from '../src/events/voiceStateUpdate.js';
-import { extractV2Text } from '../src/utils/componentsV2.js';
+import { extractV2Text, validateV2Components } from '../src/utils/componentsV2.js';
 import confirm from '../src/interactions/buttons/serveraudit/confirm.js';
 import ranklink from '../src/commands/valorant/ranklink.js';
 import valostats from '../src/commands/valorant/valostats.js';
@@ -179,7 +179,9 @@ test('Linked stats, hierarchy guards, fresh role sync and persistent 15 minute c
   const sync = async () => (await ranklink.execute(interaction('sync'))).content;
   assert.match((await valostats.execute(interaction())).content, /link first/);
   await link();
-  assert.deepEqual(await client.db.get(key), { ...profile, region: 'na', platform: 'console', lastRank: rank, updatedAt: 1000 });
+  assert.deepEqual(await client.db.get(key), {
+    ...profile, region: 'na', platform: 'console', lastRank: rank, lastRR: 45, peakRank: 'Diamond 1', updatedAt: 1000,
+  });
   assert.match((await ranklink.execute(interaction('view'))).content, /Two Words#PH/);
   const statsPayload = await valostats.execute(interaction());
   assert.equal(statsPayload.flags, MessageFlags.IsComponentsV2);
@@ -227,22 +229,27 @@ test('Crosshair profiles enforce caps atomically, separate scopes and restrict s
   assert.match((await crosshair.execute(interaction('delete', args))).content, /Manage Server/);
   client.valorantApi = createValorantApi({ key: 'mock', fetchImpl: async () => new Response('bad') });
   const result = await crosshair.execute(interaction('get', args));
-  assert.ok(result.content.includes('```\n' + code));
+  assert.equal(result.flags, MessageFlags.IsComponentsV2);
+  assert.equal('content' in result || 'embeds' in result, false);
+  validateV2Components(result.components);
+  assert.ok(extractV2Text(result).includes('```\n' + code));
   assert.equal(result.files, undefined);
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
   const bodies = [Buffer.from('not an image'), png.subarray(0, 40), png];
   client.valorantApi = createValorantApi({ key: 'mock', fetchImpl: async () =>
     new Response(bodies.shift(), { headers: { 'Content-Type': 'image/png' } }) });
   for (let j = 0; j < 2; j++) assert.equal((await crosshair.execute(interaction('get', args))).files, undefined);
-  assert.equal((await crosshair.execute(interaction('get', args))).files[0].name, 'crosshair.png');
+  const withPreview = await crosshair.execute(interaction('get', args));
+  assert.equal(withPreview.flags, MessageFlags.IsComponentsV2);
+  assert.equal(withPreview.files[0].name, 'crosshair.png');
   const denied = interaction('get', args);
   denied.editReply = async payload => {
     if (payload.files) throw Object.assign(new Error('Cannot attach files'), { code: 50013 });
     return payload;
   };
-  assert.deepEqual(await crosshair.execute(denied), result);
+  assert.deepEqual(JSON.parse(JSON.stringify(await crosshair.execute(denied))), JSON.parse(JSON.stringify(result)));
   client.valorantApi = createValorantApi({ key: '' });
-  assert.deepEqual(await crosshair.execute(interaction('get', args)), result);
+  assert.deepEqual(JSON.parse(JSON.stringify(await crosshair.execute(interaction('get', args)))), JSON.parse(JSON.stringify(result)));
   assert.match((await crosshair.execute(interaction('delete', args, admin))).content, /Deleted/);
 });
 

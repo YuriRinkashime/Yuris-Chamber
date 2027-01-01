@@ -1,4 +1,5 @@
-import { MessageFlags } from 'discord.js';
+import { MessageFlags, PermissionFlagsBits } from 'discord.js';
+import { buildErrorCard } from '../utils/componentsV2.js';
 import { evaluateMusicAccess } from './djGuard.js';
 import { getGuildMusicConfig } from './musicState.js';
 
@@ -57,25 +58,38 @@ export async function prepareMusicCommand(interaction) {
   if (interaction.deferred) return true;
   const ready = ensureMusicReady(interaction.client);
   if (!ready.ok) {
-    await replyMusicEphemeral(interaction, ready.reason);
+    await interaction.reply(musicError(ready.reason));
     return false;
   }
   const name = interaction.commandName;
-  const privateReply = ['pause', 'resume', 'dj', '247', 'reconnect'].includes(name)
+  const privateReply = ['pause', 'resume', 'dj', '247', 'reconnect', 'search'].includes(name)
     || (name === 'playlist' && interaction.options.getSubcommand() !== 'load');
   await interaction.deferReply(privateReply ? { flags: MessageFlags.Ephemeral } : {});
   return true;
 }
 
-export async function replyMusicEphemeral(interaction, content) {
-  const payload = typeof content === 'string'
-    ? { content, flags: MessageFlags.Ephemeral }
-    : { ...content, flags: MessageFlags.Ephemeral };
+export function musicError(detail) {
+  return buildErrorCard('Music unavailable', detail, 'If this persists, ask a server admin to check the audio service.', { ephemeral: true });
+}
 
-  if (interaction.deferred || interaction.replied) {
-    return interaction.editReply({ content: payload.content, embeds: payload.embeds, components: payload.components });
+export function searchNode(music, guildId) {
+  const healthy = music.getHealthyNodes();
+  const current = music.getPlayer?.(guildId)?.node;
+  return healthy.includes(current) ? current : healthy[0];
+}
+
+export async function checkQueueAccess(interaction) {
+  const check = await checkMusicCommandAccess(interaction, {
+    action: 'play', requirePlayer: false, requireDj: false,
+  });
+  if (!check.ok) return check;
+  const voice = interaction.member.voice;
+  const bot = interaction.guild?.members?.me;
+  const perms = bot && voice.channel?.permissionsFor?.(bot);
+  if (perms && (!perms.has(PermissionFlagsBits.Connect) || !perms.has(PermissionFlagsBits.Speak))) {
+    return { ok: false, reason: 'I need **Connect** and **Speak** permissions in your voice channel.' };
   }
-  return interaction.reply(payload);
+  return { ...check, voiceChannelId: voice.channelId ?? voice.channel.id };
 }
 
 export async function checkMusicCommandAccess(interaction, {

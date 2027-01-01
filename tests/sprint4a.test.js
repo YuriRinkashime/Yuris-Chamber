@@ -4,7 +4,7 @@ import { InteractionContextType, MessageFlags, PermissionFlagsBits } from 'disco
 import { LavalinkNode } from 'lavalink-client';
 import { envFlag } from '../src/config/env.js';
 import { AGENTS, AGENTS_BY_ROLE, BENCHED_MAPS, COMP_MAPS, MAPS, WEAPONS } from '../src/config/valorant.js';
-import { extractV2InteractiveComponents } from '../src/utils/componentsV2.js';
+import { extractV2InteractiveComponents, extractV2Text, validateV2Components } from '../src/utils/componentsV2.js';
 import valorant from '../src/commands/valorant/valorant.js';
 import lfg from '../src/commands/valorant/lfg.js';
 import scrim, { mapPool, splitTeams } from '../src/commands/valorant/scrim.js';
@@ -201,12 +201,12 @@ test('Sprint 4A | ENOTFOUND logs once per cooldown, quarantines, and owner can f
   assert.equal(warn.mock.callCount(), 1);
   assert.equal(error.mock.callCount(), 0);
   assert.equal(timers.length, 1);
-  assert.equal(timers[0].delay, 300000);
+  assert.equal(timers[0].delay, 20 * 60_000);
   const [diag] = music.getNodeDiagnostics();
   assert.equal(diag.quarantined, true);
   assert.equal(diag.state, 'QUARANTINED');
-  assert.equal(diag.quarantineUntil, now + 300000);
-  now += 300000;
+  assert.equal(diag.quarantineUntil, now + 20 * 60_000);
+  now += 20 * 60_000;
   await timers.pop().run();
   fail();
   assert.equal(warn.mock.callCount(), 2);
@@ -239,25 +239,31 @@ test('Sprint 4A | all 30 agents are searchable, 13 maps tagged, 20 guns plus kni
   assert.equal(search('').length, 25);
   for (const name of AGENTS) assert.ok(search(name.toLowerCase()).some(item => item.value === name));
   const info = (command, value) => valorant.execute({
-    options: { getSubcommand: () => command, getString: () => value }, reply: payload => payload.embeds[0].toJSON(),
+    options: { getSubcommand: () => command, getString: () => value },
+    reply: payload => {
+      assert.equal(payload.flags, MessageFlags.IsComponentsV2);
+      assert.equal('content' in payload || 'embeds' in payload, false);
+      validateV2Components(payload.components);
+      return extractV2Text(payload);
+    },
   });
-  assert.equal((await info('agent', 'hush')).description, 'Duelist');
-  assert.equal((await info('agent', 'Miks')).description, 'Controller');
-  assert.equal((await info('agent', 'Veto')).description, 'Sentinel');
+  assert.match(await info('agent', 'hush'), /Duelist/);
+  assert.match(await info('agent', 'Miks'), /Controller/);
+  assert.match(await info('agent', 'Veto'), /Sentinel/);
   assert.deepEqual(COMP_MAPS, ['Abyss', 'Bind', 'Corrode', 'Haven', 'Lotus', 'Summit', 'Sunset']);
   assert.deepEqual(BENCHED_MAPS, ['Ascent', 'Breeze', 'Fracture', 'Icebox', 'Pearl', 'Split']);
   assert.equal(new Set(MAPS).size, 13);
   const pool = await info('pool');
-  assert.match(pool.title, /V26 Act 6 · Patch 13\.11/);
+  assert.match(pool, /V26 Act 6 · Patch 13\.11/);
   for (const name of MAPS) {
-    assert.ok(pool.description.includes(name));
-    assert.match((await info('map', name)).description, COMP_MAPS.includes(name) ? /Active/ : /Out of rotation/);
+    assert.ok(pool.includes(name));
+    assert.match(await info('map', name), COMP_MAPS.includes(name) ? /Active/ : /Out of rotation/);
   }
   assert.equal(sub('weapon').options[0].choices.length, 21);
   assert.equal(Object.values(WEAPONS).filter(type => type !== 'Melee').length, 20);
   assert.equal(WEAPONS['Tactical Knife'], 'Melee');
-  assert.match((await info('weapon', 'Bandit')).description, /Sidearm.*600cr.*8-round/);
-  assert.match((await info('weapon', 'Warden')).description, /Rifle.*2,900cr.*2x.*18-round.*200 head \/ 50 body \/ 42 leg/s);
+  assert.match(await info('weapon', 'Bandit'), /Sidearm.*600cr.*8-round/s);
+  assert.match(await info('weapon', 'Warden'), /Rifle.*2,900cr.*2x.*18-round.*200 head \/ 50 body \/ 42 leg/s);
 });
 
 function partyFixture() {
@@ -360,12 +366,14 @@ test('Sprint 4A | scrim pools, exclusions, random and weighted splits, mentions 
   const voice = players.map(({ id }) => ({ id, channelId: 'voice' }));
   for (const mentions of [null, [...players, players[0]].map(p => `<@${p.id}>`).join(' ')]) {
     const result = await scrim.execute({
+      id: 'draft', user: { id: 'host' },
       guildId: 'server', guild: { members: { cache }, voiceStates: { cache: voice } },
       member: { voice: { channel: { id: 'voice' } } },
       options: { getSubcommand: () => 'teams', getString: () => mentions, getBoolean: () => true },
-      deferReply: async () => {}, editReply: payload => payload.embeds[0].toJSON(),
+      deferReply: async () => {}, editReply: payload => extractV2Text(payload),
     });
-    assert.deepEqual(result.fields.map(f => f.value), weighted.map(team => team.map(id => `<@${id}>`).join('\n')));
+    for (const team of weighted) assert.ok(result.includes(team.map(id => `<@${id}>`).join('\n')));
+    assert.ok(!result.includes(players[4].id));
   }
   const flip = await scrim.execute({ guildId: 'server', options: { getSubcommand: () => 'coinflip' }, reply: text => text });
   assert.match(flip, /Attack.*Team ([AB])\n.*Defense.*Team (?!\1)[AB]\n.*First Ban.*Team [AB]/);

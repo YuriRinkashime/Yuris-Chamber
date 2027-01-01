@@ -3,6 +3,7 @@ import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, MessageFlags
   ModalBuilder, PermissionFlagsBits as P, TextInputBuilder, TextInputStyle } from 'discord.js';
 import { getJoinToCreateChannelsKey as roomsKey, getJoinToCreateConfigKey as configKey } from '../utils/database/keys.js';
 import { Mutex } from '../utils/mutex.js';
+import { trackTask } from '../utils/taskTimers.js';
 import { logger } from '../utils/logger.js';
 
 const timers = new Map();
@@ -34,11 +35,16 @@ function cancelCleanup(id) {
   timers.delete(id);
 }
 
+export function stopTempVcTimers() {
+  for (const id of timers.keys()) cancelCleanup(id);
+}
+
 // Re-read ownership and live membership after the grace period, even on startup.
 function scheduleCleanup(client, guild, id, retry = true, deleted = false) {
+  if (client.stopping) return;
   cancelCleanup(id);
   const timer = setTimeout(() => {
-    withGuild(guild, async () => {
+    const cleanup = withGuild(guild, async () => {
       if (timers.get(id) !== timer || client.stopping) return;
       const rooms = await client.db.get(roomsKey(guild.id), {});
       if (!rooms[id]?.ownerId || guild.available === false) return;
@@ -72,6 +78,7 @@ function scheduleCleanup(client, guild, id, retry = true, deleted = false) {
     }).finally(() => {
       if (timers.get(id) === timer) timers.delete(id);
     });
+    return trackTask(client, cleanup);
   }, 5000);
   timer.unref?.();
   timers.set(id, timer);

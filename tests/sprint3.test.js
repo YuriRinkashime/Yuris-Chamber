@@ -924,7 +924,7 @@ test('Filter presets, lyricsService cleaning/timeout/size-limit, control panel l
   };
   await buttonClient.buttons.get(MUSIC_BUTTON_IDS.TOGGLE).execute(deniedInteraction, buttonClient, []);
   assert.equal(deniedInteraction.reply.mock.callCount(), 1);
-  assert.equal(deniedInteraction.reply.mock.calls[0].arguments[0].flags, MessageFlags.Ephemeral);
+  assert.equal(deniedInteraction.reply.mock.calls[0].arguments[0].flags, MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral);
   assert.equal(deniedInteraction.deferUpdate.mock.callCount(), 0);
 
   // Test authorized button click calls deferUpdate and toggles pause
@@ -980,13 +980,13 @@ test('interactionCreate dispatches /play autocomplete once on success, error, ti
   };
   const results = { tracks: Array(30).fill({ info: { title: 'a'.repeat(500), author: 'b'.repeat(500) } }) };
   const [choices] = await run(async () => results);
-  assert.equal(choices.length, 5);
+  assert.equal(choices.length, 8);
   assert.ok(choices.every(c => c.name.length <= 100 && c.value.length <= 100));
   assert.deepEqual(await run(async () => { throw new Error('offline'); }), [[]]);
   let resolve;
   const late = new Promise(done => { resolve = done; });
   const search = mock.fn(() => late);
-  const responses = await run(search, { createdTimestamp: Date.now() - 2250 });
+  const responses = await run(search, { createdTimestamp: Date.now() - 1900 });
   assert.equal(search.mock.callCount(), 1);
   resolve(results);
   await flush();
@@ -996,12 +996,12 @@ test('interactionCreate dispatches /play autocomplete once on success, error, ti
   assert.equal(expired.mock.callCount(), 1);
 });
 
-test('all 18 slash commands and nine actual panel IDs return one private response without Lavalink', async () => {
+test('all 19 slash commands and nine actual panel IDs return one private response without Lavalink', async () => {
   const client = { buttons: new Map(), selectMenus: new Map(), modals: new Map() };
   await loadCommands(client);
   await loadInteractions(client);
   const commands = client.commands.filter(c => c.category === 'Music');
-  assert.equal(commands.size, 18);
+  assert.equal(commands.size, 19);
   const ids = buildControlPanelButtons(null).flatMap(row => row.toJSON().components.map(c => c.custom_id));
   for (const music of [null, { configured: true, useable: false }]) {
     client.music = music;
@@ -1017,8 +1017,8 @@ test('all 18 slash commands and nine actual panel IDs return one private respons
       assert.equal(interaction.responses.length, 1, name);
       const [method, payload] = interaction.responses[0];
       assert.equal(method, 'reply');
-      assert.equal(payload.flags, MessageFlags.Ephemeral);
-      assert.match(payload.content, /not configured|offline/);
+      assert.equal(payload.flags, MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral);
+      assert.match(extractV2Text(payload), /not configured|offline/);
     }
   }
 
@@ -1034,7 +1034,7 @@ test('all 18 slash commands and nine actual panel IDs return one private respons
   client.db = { get: offline, set: offline };
   await interactionCreate.execute(button, client);
   assert.deepEqual(button.responses.map(([method]) => method), ['update', 'follow']);
-  assert.equal(button.responses[1][1].flags, MessageFlags.Ephemeral);
+  assert.equal(button.responses[1][1].flags, MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral);
 });
 
 test('every Music command defers before storage or network and edits exactly once on error', async t => {
@@ -1063,7 +1063,7 @@ test('every Music command defers before storage or network and edits exactly onc
 test('help shows Music and all registered commands within Discord component and embed limits', async () => {
   const client = {};
   const commands = await loadCommands(client);
-  assert.equal(commands.size, 65);
+  assert.equal(commands.size, 69);
   client.application = { commands: { fetch: async () => [...commands.keys()].map(name => ({ name, id: '9'.repeat(20) })) } };
   const menu = await createInitialHelpMenu(client);
   assert.ok(menu.flags & MessageFlags.IsComponentsV2);
@@ -1348,7 +1348,8 @@ test('oversized metadata and queue pages serialize safely, lyrics preserve long 
     commandName: 'play', member: { voice: { channelId: 'voice' } }, options: { getString: () => 'demo' },
   });
   await client.commands.get('play').execute(play);
-  assert.ok(play.responses[1][1].content.length <= 2000);
+  assert.ok(extractV2Text(play.responses[1][1]).length <= 2000);
+  assert.match(extractV2Text(play.responses[1][1]), /No playable tracks/);
   assert.equal(music.idleTimers.size, 1);
   await music.shutdown();
 });

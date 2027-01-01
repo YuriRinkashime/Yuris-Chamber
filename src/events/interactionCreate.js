@@ -24,6 +24,7 @@ import { getMaintenanceMessage } from '../services/runtimeSettings.js';
 const PRIVATE_DEFER = new Set([
   'ban', 'kick', 'setroles', 'usernotes', 'cases', 'warnings', 'birthday',
   'serveraudit', 'tempvc', 'ranklink', 'valostats', 'crosshair', 'channelrules',
+  'logging', 'levelrewards',
 ]);
 
 const COMMAND_ERROR_SUBTYPES = {
