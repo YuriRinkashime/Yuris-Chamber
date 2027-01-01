@@ -1,4 +1,4 @@
-# Yuri's Chamber (`v4.2.1`)
+# Yuri's Chamber (`v4.3.0`)
 
 Modular Discord bot built for **VALORANT** communities (originally tailored for **BANORANT PH**), combining live Riot/VALORANT tooling, resilient Lavalink v4 music playback, temporary squad voice rooms, moderation with private audit views, leveling, verification, and server administration.
 
@@ -13,7 +13,7 @@ Modular Discord bot built for **VALORANT** communities (originally tailored for 
 
 ---
 
-## Features & Commands (65 Slash Commands)
+## Features & Commands (69 Slash Commands)
 
 ### Who can use each command
 
@@ -24,10 +24,10 @@ Discord hides restricted commands from regular members by default. The bot check
 - **Administrators and bot owners** see the full help catalog and can use moderation, configuration, polls, giveaways, `/dj` and `/247`.
 - **Only users listed in `OWNER_IDS`** can run `/owner`, `/status`, `/botstatus` and `/synclevels`. Discord may show these commands to other administrators, who receive a private denial.
 
-### Music & 24/7 Lavalink v4 (18)
-Multi-node Lavalink failover with DAVE E2EE readiness diagnostics, YouTube → SoundCloud search fallback, Components V2 live control panel & queue views, DJ permission guard, LRCLIB lyrics with YouTube live/session title normalization, personal saved playlists (up to 10 playlists × 100 tracks), audio filter presets, and persistent 24/7 voice restore.
+### Music & 24/7 Lavalink v4 (19)
+Multi-node Lavalink failover with DAVE E2EE readiness diagnostics, YouTube → SoundCloud search fallback, Components V2 live control panel & queue views, DJ permission guard, LRCLIB lyrics with YouTube live/session title normalization, personal saved playlists (up to 10 playlists × 100 tracks), audio filter presets, interactive `/search` track picker, `/play` autocomplete, and persistent 24/7 voice restore.
 
-- `/play`, `/pause`, `/resume`, `/skip`, `/stop`, `/queue`, `/nowplaying`, `/seek`, `/volume`, `/loop`, `/shuffle`, `/autoplay`, `/filter`, `/lyrics`, `/247`, `/dj`, `/playlist`, `/reconnect`
+- `/play`, `/search`, `/pause`, `/resume`, `/skip`, `/stop`, `/queue`, `/nowplaying`, `/seek`, `/volume`, `/loop`, `/shuffle`, `/autoplay`, `/filter`, `/lyrics`, `/247`, `/dj`, `/playlist`, `/reconnect`
 
 Join the bot’s voice channel to use `/play` without DJ privileges, even when other listeners are present. By default, Music commands work in voice and stage text chats regardless of the command or category routes in `/channelrules`. Playback controls keep their DJ and requester checks.
 
@@ -36,42 +36,43 @@ After a node restart, 24/7 players request fresh Discord voice credentials. Idle
 ### VALORANT Live Stats, Rank Link, Crosshairs, LFG, Scrim & Roster (7)
 - `/valostats` — Live account level, current & peak rank, RR, and last-5 compact `stored-matches` summary (W/L, map, agent, K/D/A) via HenrikDev API in a Components V2 card.
 - `/ranklink` (`link`, `sync`, `view`, `unlink`, `panel`, `autosync`, `setrole`, `roles`) — Link a Riot ID and apply the live rank immediately, post a one-click Components V2 **Rank Hub** panel (link + sync modal, manual refresh, private stats), and run scheduled 15-minute background rank auto-sync (up to 4 stale members per tick, 6-hour freshness window, 429-safe).
-- `/crosshair` — Save, browse (autocomplete), share, and delete personal (up to 15) and server (up to 40) crosshair codes with optional HenrikDev PNG previews.
+- `/crosshair` — Components V2 personal (up to 15) and server (up to 40) crosshair manager with autocomplete and optional HenrikDev PNG previews.
 - `/lfg` — Components V2 squad finder cards with channel-aware mode defaults (`#lfg-ranked`, `#lfg-unrated`, `#lfg-swiftplay`, `#lfg-custom`, `#lfg-other-games`), clean `Other Games` support, a link to the leader’s voice channel when present, live join/leave slots, roster-only pings, close controls, and 30-minute auto-expiry.
-- `/scrim` — Random or rank-weighted team splitting (from mentions or voice channel), competitive/full map pool selector with exclusions, and side/ban coinflip.
-- `/valorant` — Updated **December 2026 (V26 Act 6 · Patch 13.11)** reference: 30 agents (including Hush, Miks, Veto), 13 maps (active & benched pools including Corrode & Summit), 20 weapons + knife (including Bandit & Warden), and random team comps.
+- `/scrim` — Components V2 interactive draft card with random or rank-weighted team splitting, map pool selection, and side/ban coinflip.
+- `/valorant` — Components V2 **December 2026 (V26 Act 6 · Patch 13.11)** reference: 30 agents (including Hush, Miks, Veto), 13 maps (active & benched pools including Corrode & Summit), 20 weapons + knife (including Bandit & Warden), and random team comps.
 - `/language` — Bisaya / Tagalog / English community language role selector.
 
 ### Temporary Squad VCs & Utility (5)
 - `/channelrules` (`set-command`, `clear-command`, `set-category`, `clear-category`, `voice-music`, `view`, `reset`) — Per-channel slash command & category routing with command-over-category precedence, automatic voice-chat music allowance, admin/owner/role bypass, ephemeral `<#channelId>` redirect replies, and a Components V2 summary view.
 - `/tempvc` — Join-to-create temporary voice rooms that coexist safely with active music playback, featuring owner lock/unlock, user limit, rename, and claim controls plus automatic empty-room cleanup.
-- `/poll` — Timed interactive button polls with modal creation and live vote tracking.
+- `/poll` — Components V2 timed interactive button polls with modal creation, live Unicode vote bars, edit/end controls, and safe legacy-message fallback.
 - `/nickname` — Self-service server nickname updates with a 3-day cooldown.
 - `/serveraudit` (`check`, `scaffold`) — Private administrator/owner audit of bot permissions, role hierarchy, channel permissions, logging destinations, and AutoMod rules, plus a preview-and-confirm channel scaffold.
 
-### Moderation & Private Audit Views (17)
+### Moderation & Private Audit Views (18)
 Staff moderation views stay ephemeral and block public prefix equivalents, backed by atomic MongoDB case counters and strict role-hierarchy/permission checks.
 
-- `/ban`, `/unban`, `/kick`, `/timeout`, `/untimeout`, `/warn`, `/warnings`, `/cases`, `/usernotes`, `/purge`, `/clear`, `/lock`, `/unlock`, `/slowmode`, `/channellock`, `/dm`, `/say`
+- `/ban`, `/unban`, `/kick`, `/timeout`, `/untimeout`, `/warn`, `/warnings`, `/cases`, `/usernotes`, `/purge`, `/clear`, `/lock`, `/unlock`, `/slowmode`, `/channellock`, `/dm`, `/say`, `/logging` (`enable`, `set`, `disable`, `status`)
 
-### Leveling, Leaderboard, Birthdays & Core (11)
+### Leveling, Leaderboard, Birthdays & Core (13)
+- `/profile` — Unified Components V2 member profile combining XP progress, birthday, and saved VALORANT rank with quick stats/sync/leaderboard actions.
 - `/leaderboard` — Paginated Components V2 server XP rankings with your personal standing.
-- `/levelchannel`, `/setlevel`, `/checklevel`, `/synclevels` — Level-up announcements, level management, and MongoDB-to-Discord role syncing.
-- `/birthday` — Local-date birthday registration with automated birthday & age role management.
+- `/levelchannel`, `/levelrewards` (`set`, `remove`, `list`), `/setlevel`, `/checklevel`, `/synclevels` — Components V2 level-up cards, XP progress inspection, milestone role rewards, and MongoDB-to-Discord role syncing.
+- `/birthday` (`set`, `view`, `remove`, admin `role` / `clear-role`) — Local-date birthday registration, Components V2 birthday view card, and automated birthday & age role management.
 - `/help` — Components V2 interactive help menu with category filtering and paginated command index.
 - `/ping` — Bot and gateway latency check.
 - `/owner`, `/botstatus`, `/status` — Owner-only controls for maintenance mode, per-guild command access toggles, Lavalink node diagnostics/reconnects, persistent bot status, Components V2 telemetry, and graceful shutdown.
 
 ### Roles, Giveaways, Verification & Welcome (7)
 
-Run `/setroles create-ranks` to create missing roles and save their IDs. Use `/ranklink setrole tier role` for a custom mapping and `/ranklink roles` to review all ten tiers. Give the bot **Manage Roles** and position its role above every rank it assigns or removes.
+Run `/setroles create-ranks` to create missing roles and save their IDs. Use `/ranklink setrole tier role` for a custom mapping and `/ranklink roles` to review all ten tiers in a Components V2 summary. Give the bot **Manage Roles** and position its role above every rank it assigns or removes.
 
 Verification, `/rankupdate`, Riot linking, Rank Hub and background sync use the same mappings. Without a configured role, the bot ignores decoration and punctuation, tries the exact division (such as **Gold 1**), then the base tier (**Gold**). Ambiguous or unsafe matches leave existing roles in place. A successful update removes outdated ranks. Linking reports the live rank, RR and role changes privately.
 
 - `/setroles`, `/deleterole`, `/rankupdate`, `/roleinfo` — VALORANT rank role setup, self-rank updates (24-hour cooldown), and role/user inspection.
-- `/giveaway` — Modal-created timed giveaways with atomic winner claims and rerolls.
+- `/giveaway` — Components V2 modal-created timed giveaways with live entry counts, atomic winner claims, V2 winner announcements, and legacy fallback.
 - `/verify` — Components V2 multi-step verification panel (age, gender, and rank selection with role assignment, plus a one-click `Link Riot ID` button on completion).
-- `/welcomesetup` — Customizable welcome and goodbye message configuration.
+- `/welcomesetup` — Customizable Components V2 welcome and goodbye cards with avatar thumbnails, member counts, and quick-start channel hints.
 
 ---
 
@@ -122,7 +123,7 @@ Copy `.env.example` to `.env` and configure the variables below:
    ```bash
    npm start
    ```
-   The bot validates configuration, connects to MongoDB, initializes configured Lavalink nodes, logs into Discord, and registers all 65 slash commands globally.
+   The bot validates configuration, connects to MongoDB, initializes configured Lavalink nodes, logs into Discord, and registers all 69 slash commands globally.
 
 ---
 

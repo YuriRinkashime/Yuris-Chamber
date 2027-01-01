@@ -13,6 +13,7 @@ Object.assign(process.env, {
 const { logger } = await import('../src/utils/logger.js');
 logger.silent = true; // Intentionally inject read and delivery failures.
 const { MemoryStorage } = await import('../src/utils/memoryStorage.js');
+const { extractV2Text, validateV2Components } = await import('../src/utils/componentsV2.js');
 const { mongoDb } = await import('../src/utils/database/mongoDb.js');
 const { db, getWelcomeConfig, saveWelcomeConfig } = await import('../src/utils/database.js');
 const { getGuildConfig } = await import('../src/services/config/guildConfig.js');
@@ -325,7 +326,10 @@ test('Concurrent votes preserve style, stable IDs and one close after a stale ed
   for (const i of votes) {
     assert.equal(i.deferUpdate.mock.callCount(), 1);
     assert.equal(i.reply.mock.callCount(), 0);
-    assert.deepEqual(i.editReply.mock.calls[0].arguments[0].embeds, []);
+    const updatedPayload = i.editReply.mock.calls[0].arguments[0];
+    assert.equal(updatedPayload.flags, MessageFlags.IsComponentsV2);
+    assert.equal('embeds' in updatedPayload, false);
+    validateV2Components(updatedPayload.components);
   }
   const result = await polls.applyPollEdit(client, original, { optionsText: 'B|Renamed' });
   assert.equal(result.poll.options[1].id, 3);
@@ -487,7 +491,7 @@ test('Role hierarchy and revoked warning authority block destructive actions', a
   assert.equal(warning.reply.mock.callCount(), 2);
 });
 
-test('Configured goodbye text stays plain with Embed Links permission', async () => {
+test('Configured goodbye renders a V2 card with formatted text and safe mentions', async () => {
   const { default: leave } = await import('../src/events/guildMemberRemove.js');
   const send = mock.fn();
   const channel = { send, isTextBased: () => true, permissionsFor: () => ({ has: () => true }) };
@@ -497,7 +501,12 @@ test('Configured goodbye text stays plain with Embed Links permission', async ()
     goodbyeEnabled: true, goodbyeChannelId: 'c', goodbyeStyle: 'text', leaveMessage: 'Bye {user.tag}',
   });
   await leave.execute({ client, guild, user: { tag: 'Member' } });
-  assert.equal(send.mock.calls[0].arguments[0].content, 'Bye Member');
+  const sent = send.mock.calls[0].arguments[0];
+  assert.equal(sent.flags, MessageFlags.IsComponentsV2);
+  assert.equal('content' in sent || 'embeds' in sent, false);
+  validateV2Components(sent.components);
+  assert.match(extractV2Text(sent), /Bye Member/);
+  assert.deepEqual(sent.allowedMentions, { parse: [] });
 });
 
 test('Expiring stores bound cardinality and sweep replaced sessions by current expiry', async () => {

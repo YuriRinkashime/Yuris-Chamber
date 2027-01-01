@@ -4,7 +4,7 @@ import { InteractionContextType, MessageFlags, PermissionFlagsBits } from 'disco
 import { LavalinkNode } from 'lavalink-client';
 import { envFlag } from '../src/config/env.js';
 import { AGENTS, AGENTS_BY_ROLE, BENCHED_MAPS, COMP_MAPS, MAPS, WEAPONS } from '../src/config/valorant.js';
-import { extractV2InteractiveComponents, extractV2Text } from '../src/utils/componentsV2.js';
+import { extractV2InteractiveComponents, extractV2Text, validateV2Components } from '../src/utils/componentsV2.js';
 import valorant from '../src/commands/valorant/valorant.js';
 import lfg from '../src/commands/valorant/lfg.js';
 import scrim, { mapPool, splitTeams } from '../src/commands/valorant/scrim.js';
@@ -239,25 +239,31 @@ test('Sprint 4A | all 30 agents are searchable, 13 maps tagged, 20 guns plus kni
   assert.equal(search('').length, 25);
   for (const name of AGENTS) assert.ok(search(name.toLowerCase()).some(item => item.value === name));
   const info = (command, value) => valorant.execute({
-    options: { getSubcommand: () => command, getString: () => value }, reply: payload => payload.embeds[0].toJSON(),
+    options: { getSubcommand: () => command, getString: () => value },
+    reply: payload => {
+      assert.equal(payload.flags, MessageFlags.IsComponentsV2);
+      assert.equal('content' in payload || 'embeds' in payload, false);
+      validateV2Components(payload.components);
+      return extractV2Text(payload);
+    },
   });
-  assert.equal((await info('agent', 'hush')).description, 'Duelist');
-  assert.equal((await info('agent', 'Miks')).description, 'Controller');
-  assert.equal((await info('agent', 'Veto')).description, 'Sentinel');
+  assert.match(await info('agent', 'hush'), /Duelist/);
+  assert.match(await info('agent', 'Miks'), /Controller/);
+  assert.match(await info('agent', 'Veto'), /Sentinel/);
   assert.deepEqual(COMP_MAPS, ['Abyss', 'Bind', 'Corrode', 'Haven', 'Lotus', 'Summit', 'Sunset']);
   assert.deepEqual(BENCHED_MAPS, ['Ascent', 'Breeze', 'Fracture', 'Icebox', 'Pearl', 'Split']);
   assert.equal(new Set(MAPS).size, 13);
   const pool = await info('pool');
-  assert.match(pool.title, /V26 Act 6 · Patch 13\.11/);
+  assert.match(pool, /V26 Act 6 · Patch 13\.11/);
   for (const name of MAPS) {
-    assert.ok(pool.description.includes(name));
-    assert.match((await info('map', name)).description, COMP_MAPS.includes(name) ? /Active/ : /Out of rotation/);
+    assert.ok(pool.includes(name));
+    assert.match(await info('map', name), COMP_MAPS.includes(name) ? /Active/ : /Out of rotation/);
   }
   assert.equal(sub('weapon').options[0].choices.length, 21);
   assert.equal(Object.values(WEAPONS).filter(type => type !== 'Melee').length, 20);
   assert.equal(WEAPONS['Tactical Knife'], 'Melee');
-  assert.match((await info('weapon', 'Bandit')).description, /Sidearm.*600cr.*8-round/);
-  assert.match((await info('weapon', 'Warden')).description, /Rifle.*2,900cr.*2x.*18-round.*200 head \/ 50 body \/ 42 leg/s);
+  assert.match(await info('weapon', 'Bandit'), /Sidearm.*600cr.*8-round/s);
+  assert.match(await info('weapon', 'Warden'), /Rifle.*2,900cr.*2x.*18-round.*200 head \/ 50 body \/ 42 leg/s);
 });
 
 function partyFixture() {

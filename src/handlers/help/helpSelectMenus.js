@@ -51,6 +51,10 @@ const managementActions = {
     nickname: ['admin-set'],
 };
 
+const adminActions = {
+    birthday: ['role', 'clear-role'],
+};
+
 export function helpEntries(client, interaction, categoryFilter) {
     const entries = [];
     const staff = isServerAdmin(interaction);
@@ -59,12 +63,12 @@ export function helpEntries(client, interaction, categoryFilter) {
         if (categoryFilter && command.category !== categoryFilter) continue;
         const data = command.data.toJSON();
         if (!staff && data.default_member_permissions != null) continue;
-        entries.push(...buildHelpEntries(data, formatCategoryName(command.category), manager));
+        entries.push(...buildHelpEntries(data, formatCategoryName(command.category), { manager, staff }));
     }
     return entries.sort((a, b) => a.displayName.localeCompare(b.displayName));
 }
 
-function buildHelpEntries(commandData, category, manager) {
+function buildHelpEntries(commandData, category, { manager, staff }) {
     const baseName = commandData.name;
     const baseDescription = commandData.description || "No description";
     const options = commandData.options || [];
@@ -72,7 +76,9 @@ function buildHelpEntries(commandData, category, manager) {
     const entries = [];
 
     for (const option of options) {
-        if (!option || (!manager && managementActions[baseName]?.includes(option.name))) continue;
+        if (!option) continue;
+        if (!manager && managementActions[baseName]?.includes(option.name)) continue;
+        if (!staff && adminActions[baseName]?.includes(option.name)) continue;
 
         if (option.type === SUBCOMMAND_TYPE) {
             entries.push({

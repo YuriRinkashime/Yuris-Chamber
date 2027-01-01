@@ -1,14 +1,9 @@
 import { isServerAdmin } from '../../utils/permissionGuard.js';
-import {
-  EmbedBuilder,
-  ActionRowBuilder,
-  ButtonBuilder,
-  ButtonStyle,
-  MessageFlags,
-} from 'discord.js';
+import { MessageFlags } from 'discord.js';
 import { logger } from '../../utils/logger.js';
 import { scheduleTask } from '../../utils/taskTimers.js';
 import { parseDuration, endSimpleGiveaway, consumeDraft } from '../../commands/Fun/giveaway.js';
+import { buildGiveawayCardPayload } from '../../services/giveawayService.js';
 
 export default {
   name: 'giveaway_modal',
@@ -48,65 +43,18 @@ export default {
       return interaction.editReply({ content: 'Invalid channel.' });
     }
 
-    const reqLines = [];
-    if (minLevel != null && !Number.isNaN(minLevel)) reqLines.push(`📈 Level **${minLevel}+**`);
-    if (ageRoleId) reqLines.push(`🎂 Age <@&${ageRoleId}>`);
-    if (rankRoleId) reqLines.push(`🎮 Rank <@&${rankRoleId}>`);
-    if (extraRoleId) reqLines.push(`🎭 Role <@&${extraRoleId}>`);
-
-    const embed = new EmbedBuilder()
-      .setColor(0xff4655)
-      .setTitle('🎉 GIVEAWAY')
-      .setDescription(
-        `### ${prize}
-` +
-          (description ? `${description}
-
-` : '') +
-          `**Winners:** ${winners}
-` +
-          `**Ends:** <t:${Math.floor(endsAt / 1000)}:R> · <t:${Math.floor(endsAt / 1000)}:f>
-` +
-          (reqLines.length ? `
-**Requirements**
-${reqLines.join('\n')}` : '\n_No special requirements_') +
-          `\n\n👇 Click **Enter** to join`,
-      )
-      .setFooter({ text: `Hosted by ${interaction.user.tag} · Yuri's Chamber` })
-      .setTimestamp(endsAt);
-
-    const row = new ActionRowBuilder().addComponents(
-      new ButtonBuilder()
-        .setCustomId(`gw_enter:${giveawayId}`)
-        .setLabel('Enter')
-        .setEmoji('🎉')
-        .setStyle(ButtonStyle.Primary),
-    );
-
-    const pingParts = [];
-    if (mentionRoleId) pingParts.push(`<@&${mentionRoleId}>`);
-    if (mentionUserId) pingParts.push(`<@${mentionUserId}>`);
-    const msg = await channel.send({
-      content: pingParts.length ? pingParts.join(' ') : undefined,
-      embeds: [embed],
-      components: [row],
-      allowedMentions: {
-        roles: mentionRoleId ? [mentionRoleId] : [],
-        users: mentionUserId ? [mentionUserId] : [],
-      },
-    });
-
     const record = {
       id: giveawayId,
       guildId: interaction.guildId,
       channelId: channel.id,
-      messageId: msg.id,
+      messageId: null,
       prize,
       description,
       winners,
       winnerCount: winners,
       endsAt,
       hostId: interaction.user.id,
+      hostTag: interaction.user.tag || interaction.user.username,
       entrants: [],
       participants: [],
       ended: false,
@@ -119,6 +67,21 @@ ${reqLines.join('\n')}` : '\n_No special requirements_') +
         extraRoleId: extraRoleId || null,
       },
     };
+
+    const pingParts = [];
+    if (mentionRoleId) pingParts.push(`<@&${mentionRoleId}>`);
+    if (mentionUserId) pingParts.push(`<@${mentionUserId}>`);
+
+    const payload = buildGiveawayCardPayload(record, {
+      mentionLine: pingParts.length ? pingParts.join(' ') : null,
+      allowedMentions: {
+        roles: mentionRoleId ? [mentionRoleId] : [],
+        users: mentionUserId ? [mentionUserId] : [],
+      },
+    });
+
+    const msg = await channel.send(payload);
+    record.messageId = msg.id;
 
     const client = interaction.client;
     try {

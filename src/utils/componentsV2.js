@@ -13,15 +13,17 @@ import {
 } from 'discord.js';
 
 /**
- * Yuri's Chamber / Valorant dark accent palette for Components V2 containers.
+ * BANORANT CAFE / Yuri's Chamber dark accent palette for Components V2 containers.
  */
 export const V2_COLORS = Object.freeze({
   valorant: 0xff4655,
   yuri: 0x7c2e71,
   music: 0x1f8b9c,
+  success: 0x2ecc71,
   warning: 0xfaa61a,
-  success: 0x57f287,
+  giveaway: 0xf1c40f,
   danger: 0xed4245,
+  error: 0xed4245,
   muted: 0x5c6470,
   info: 0x3498db,
 });
@@ -73,6 +75,21 @@ export function truncateText(text, maxLength = 1000, fallback = '—') {
   return `${clean.slice(0, maxLength - 1).trimEnd()}…`;
 }
 
+/**
+ * Render a deterministic Unicode progress bar for XP, polls, and metrics.
+ */
+export function renderProgressBar(current, max, width = 12, { filledChar = '▰', emptyChar = '▱' } = {}) {
+  const safeWidth = Number.isInteger(width) ? Math.max(1, Math.min(40, width)) : 12;
+  const cur = Number(current);
+  const total = Number(max);
+  if (!Number.isFinite(cur) || !Number.isFinite(total) || total <= 0 || cur <= 0) {
+    return emptyChar.repeat(safeWidth);
+  }
+  const ratio = Math.max(0, Math.min(1, cur / total));
+  const filled = Math.max(0, Math.min(safeWidth, Math.round(ratio * safeWidth)));
+  return filledChar.repeat(filled) + emptyChar.repeat(safeWidth - filled);
+}
+
 export function textDisplay(content, maxLength = V2_LIMITS.MAX_TEXT_DISPLAY_CHARS) {
   return new TextDisplayBuilder().setContent(truncateText(content, maxLength));
 }
@@ -122,6 +139,34 @@ export function section(texts, accessory) {
     return textList;
   }
   return builder;
+}
+
+/**
+ * Create a SectionBuilder with a ThumbnailBuilder ONLY when url is a valid HTTPS URL;
+ * otherwise returns TextDisplayBuilder(s) directly so ContainerBuilder never errors.
+ */
+export function safeThumbnailSection(texts, url, description = null) {
+  if (isValidHttpsUrl(url)) {
+    return section(texts, thumbnail(url, description));
+  }
+  return section(texts, null);
+}
+
+/**
+ * Detect whether an existing Discord message was posted in legacy (pre-V2) format.
+ */
+export function isLegacyV2Message(message) {
+  if (!message || typeof message !== 'object') return false;
+  if (typeof message.flags?.has === 'function') {
+    return !message.flags.has(MessageFlags.IsComponentsV2);
+  }
+  if (typeof message.flags === 'number') {
+    return (message.flags & MessageFlags.IsComponentsV2) === 0;
+  }
+  if (typeof message.flags?.bitfield === 'number' || typeof message.flags?.bitfield === 'bigint') {
+    return (BigInt(message.flags.bitfield) & BigInt(MessageFlags.IsComponentsV2)) === 0n;
+  }
+  return Array.isArray(message.embeds) && message.embeds.length > 0;
 }
 
 function toJsonNode(component) {
@@ -421,7 +466,14 @@ export function createContainer({ accentColor = 'valorant', components = [] } = 
  * Wrap a Components V2 container into a Discord send or edit payload.
  * Visibility is fixed by the initial reply or defer. Pure V2 edits omit legacy fields.
  */
-export function buildV2Payload(container, { ephemeral = false, edit = false, allowedMentions } = {}) {
+export function buildV2Payload(container, {
+  ephemeral = false,
+  edit = false,
+  allowedMentions,
+  files,
+  nonce,
+  enforceNonce,
+} = {}) {
   const containerList = Array.isArray(container) ? container : [container];
   for (const c of containerList) {
     if (c instanceof ContainerBuilder) {
@@ -438,6 +490,15 @@ export function buildV2Payload(container, { ephemeral = false, edit = false, all
 
   if (allowedMentions !== undefined) {
     payload.allowedMentions = allowedMentions;
+  }
+  if (Array.isArray(files) && files.length > 0) {
+    payload.files = files;
+  }
+  if (nonce !== undefined) {
+    payload.nonce = nonce;
+  }
+  if (enforceNonce !== undefined) {
+    payload.enforceNonce = enforceNonce;
   }
 
   return payload;

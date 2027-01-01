@@ -1,6 +1,13 @@
 import { canManageServer } from '../utils/permissionGuard.js';
 import { getCrosshairKey } from '../utils/database/keys.js';
 import { getValorantApi } from './valorantApi.js';
+import {
+  buildV2Payload,
+  createContainer,
+  separator,
+  textDisplay,
+  truncateText,
+} from '../utils/componentsV2.js';
 
 export function validCrosshair(code) {
   return typeof code === 'string' && code.length <= 256 &&
@@ -22,6 +29,46 @@ export async function crosshairChoices(i) {
   return choices.flat().slice(0, 25);
 }
 
+export function buildCrosshairListPayload(scope, entries) {
+  const scopeLabel = scope === 'server' ? 'Server' : 'Personal';
+  const cap = scope === 'server' ? 40 : 15;
+  const body = entries.length
+    ? entries.map((e, idx) => `**${idx + 1}.** ${truncateText(e.name, 40)}`).join('\n')
+    : 'No saved codes yet. Use `/crosshair save` to store one.';
+
+  const container = createContainer({
+    accentColor: entries.length ? 'valorant' : 'muted',
+    components: [
+      textDisplay(`### 🎯 ${scopeLabel} Crosshairs\n**${entries.length} / ${cap}** saved profiles`, 240),
+      separator(),
+      textDisplay(body, 2600),
+      separator(),
+      textDisplay('-# Use /crosshair get <name> to copy a code and render a preview.', 160),
+    ],
+  });
+
+  return buildV2Payload(container, { edit: true, allowedMentions: { parse: [] } });
+}
+
+export function buildCrosshairGetPayload(scope, entry, files = null) {
+  const scopeLabel = scope === 'server' ? 'Server' : 'Personal';
+  const container = createContainer({
+    accentColor: 'valorant',
+    components: [
+      textDisplay(`### 🎯 ${truncateText(entry.name, 60)}\nLibrary: **${scopeLabel}**`, 240),
+      separator(),
+      textDisplay(`\`\`\`\n${entry.code}\n\`\`\``, 400),
+      textDisplay('-# Copy the profile code above into VALORANT → Settings → Crosshair → Import Profile', 180),
+    ],
+  });
+
+  return buildV2Payload(container, {
+    edit: true,
+    allowedMentions: { parse: [] },
+    files: files && files.length ? files : undefined,
+  });
+}
+
 export async function crosshairAction(i) {
   const action = i.options.getSubcommand();
   const input = i.options.getString('name')?.trim() ?? '';
@@ -30,7 +77,7 @@ export async function crosshairAction(i) {
   let scope = selected?.[1] ?? i.options.getString('scope') ?? 'personal';
   if (action === 'list') {
     const entries = await read(i, scope);
-    return { content: `**${scope} crosshairs**\n${entries.map(e => e.name).join('\n') || 'No saved codes.'}` };
+    return buildCrosshairListPayload(scope, entries);
   }
   if ((action === 'save' && selected) || !/^[\p{L}\p{N} _-]{1,32}$/u.test(name)) {
     return { content: 'Use 1–32 letters, numbers, spaces, underscores or hyphens for the name.' };
@@ -57,11 +104,11 @@ export async function crosshairAction(i) {
     await i.client.db.updateAtomic(key(i, scope), current => current?.filter(e => !matches(e, name)));
     return { content: `Deleted **${entry.name}** (${scope}).` };
   }
-  const result = { content: `**${entry.name}** (${scope})\n\`\`\`\n${entry.code}\n\`\`\`` };
+  let files = null;
   const api = i.client.valorantApi ?? getValorantApi();
   if (api.configured) {
     const attachment = await api.preview(entry.code).catch(() => null);
-    if (attachment) result.files = [{ attachment, name: 'crosshair.png' }];
+    if (attachment) files = [{ attachment, name: 'crosshair.png' }];
   }
-  return result;
+  return buildCrosshairGetPayload(scope, entry, files);
 }

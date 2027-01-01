@@ -26,9 +26,9 @@ const perms = (...bits) => new PermissionsBitField(bits);
 const client = { commands };
 const owners = new Set(['owner', 'status', 'botstatus', 'synclevels']);
 const admins = new Set([
-  'ban', 'cases', 'channellock', 'clear', 'dm', 'kick', 'lock', 'purge', 'say', 'slowmode',
+  'ban', 'cases', 'channellock', 'clear', 'dm', 'kick', 'lock', 'logging', 'purge', 'say', 'slowmode',
   'timeout', 'unban', 'unlock', 'untimeout', 'usernotes', 'warn', 'warnings',
-  'channelrules', 'serveraudit', 'setroles', 'deleterole', 'setlevel', 'levelchannel',
+  'channelrules', 'serveraudit', 'setroles', 'deleterole', 'setlevel', 'levelchannel', 'levelrewards',
   'welcomesetup', 'giveaway', 'poll', 'verify', 'dj', '247',
 ]);
 
@@ -305,7 +305,10 @@ test('v4.2.1 | setup, link, rankupdate, verification and background sync share g
   const set = await ranklink.execute(make('setrole', { tier: 'Gold', role: custom }, P.ManageGuild));
   assert.match(set.content, /<@&custom>/);
   const list = await ranklink.execute(make('roles', {}, P.ManageGuild));
-  for (const tier of RANKS) assert.ok(list.content.includes(tier));
+  assert.equal(list.flags, MessageFlags.IsComponentsV2);
+  validateV2Components(list.components);
+  const listText = extractV2Text(list);
+  for (const tier of RANKS) assert.ok(listText.includes(tier));
   role('exact', 'Gold 1');
   held.set('silver', silver);
   assert.match(await link(), /Assigned <@&custom>.*Removed <@&silver>/);

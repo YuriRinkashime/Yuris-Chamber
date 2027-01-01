@@ -2,7 +2,7 @@ import { ActionRowBuilder, ButtonBuilder, ButtonStyle, InteractionContextType, S
 import { getUserBirthday } from '../../services/birthdayService.js';
 import { getUserLevelData, getXpForLevel } from '../../services/leveling/leveling.js';
 import { getLinkedRank } from '../../services/rankLinkService.js';
-import { buildErrorCard, buildV2Payload, createContainer, section, separator, textDisplay, truncateText } from '../../utils/componentsV2.js';
+import { buildErrorCard, buildV2Payload, createContainer, renderProgressBar, section, separator, textDisplay, truncateText } from '../../utils/componentsV2.js';
 import { guildRankings } from './leaderboard.js';
 
 export function buildProfilePayload({ user, member, level, xp, standing, link, birthday }) {
@@ -14,8 +14,7 @@ export function buildProfilePayload({ user, member, level, xp, standing, link, b
     birthday && `Birthday · ${birthday.monthName} ${birthday.day}`,
   ].filter(Boolean);
   const goal = getXpForLevel(level);
-  const filled = Math.min(12, Math.floor(12 * xp / goal));
-  const bar = '▰'.repeat(filled) + '▱'.repeat(12 - filled);
+  const bar = renderProgressBar(xp, goal, 12);
   const riot = link
     ? `**${link.name}#${link.tag}**\n${link.lastRank ?? 'Unranked'} · ${link.lastRR ?? '—'} RR · Peak ${link.peakRank ?? '—'}`
     : 'No linked account · Use /ranklink link to connect yours.';

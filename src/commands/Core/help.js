@@ -107,7 +107,7 @@ export async function createInitialHelpMenu(client, { edit = false, interaction 
             ...(staff ? [
                 '',
                 '**Staff**',
-                '`/channelrules` · `/ranklink panel|autosync|setrole|roles` · `/setroles` · `/serveraudit` · `/tempvc setup` · `/channellock`',
+                '`/channelrules` · `/logging` · `/levelrewards` · `/ranklink panel|autosync|setrole|roles` · `/setroles` · `/serveraudit` · `/tempvc setup` · `/channellock`',
             ] : []),
         ].join('\n'),
         1500,

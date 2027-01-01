@@ -186,8 +186,8 @@ test('5A | errors keep stack traces private and never edit the source panel afte
   card(i.followUp.mock.calls[0].arguments[0], true);
 });
 
-test('5A | 67 commands, member help, guild contexts and Music voice routing', async () => {
-  assert.equal(commands.size, 67);
+test('5A | 69 commands, member help, guild contexts and Music voice routing', async () => {
+  assert.equal(commands.size, 69);
   const { createInitialHelpMenu } = await import('../src/commands/Core/help.js');
   const help = extractV2Text(await createInitialHelpMenu(registry));
   for (const name of ['profile', 'search']) {
@@ -323,25 +323,26 @@ test('5A | queue navigates live pages and clamps when tracks are removed', async
 test('5A | every VALORANT entry renders a complete kit, map guide or gun stat line', async () => {
   const lookup = (sub, name) => commands.get('valorant').execute({
     options: { getSubcommand: () => sub, getString: () => name },
-    reply: payload => payload.embeds[0].toJSON(),
+    reply: payload => card(payload).text,
   });
   const guns = Object.keys(WEAPONS).filter(name => WEAPONS[name] !== 'Melee');
   assert.deepEqual([AGENTS.length, MAPS.length, guns.length], [30, 13, 20]);
   for (const name of AGENTS) {
-    const embed = await lookup('agent', name);
-    assert.match(embed.title, /Patch/);
-    assert.deepEqual(embed.fields.map(f => f.name), ['Signature', 'Ultimate', 'Abilities']);
-    assert.ok(embed.fields.every(field => field.value.length > 15));
+    const text = await lookup('agent', name);
+    assert.match(text, /Patch/);
+    assert.match(text, /\*\*Signature:\*\* .{15,}/);
+    assert.match(text, /\*\*Ultimate:\*\* .{15,}/);
+    assert.match(text, /\*\*Abilities:\*\* .{15,}/);
   }
   for (const name of MAPS) {
-    const { description } = await lookup('map', name);
-    assert.match(description, COMP_MAPS.includes(name) ? /Active/ : /Out of rotation/);
-    assert.match(description, /A \/ B/);
+    const text = await lookup('map', name);
+    assert.match(text, COMP_MAPS.includes(name) ? /Active/ : /Out of rotation/);
+    assert.match(text, /A \/ B/);
   }
   for (const name of guns) {
-    const { description } = await lookup('weapon', name);
-    assert.match(description, /\dcr.*\d+-round.*\d+ head \/ \d+ body \/ \d+ leg/s);
-    assert.ok(description.includes(WEAPONS[name].mode));
+    const text = await lookup('weapon', name);
+    assert.match(text, /\dcr.*\d+-round.*\d+ head \/ \d+ body \/ \d+ leg/s);
+    assert.ok(text.includes(WEAPONS[name].mode));
   }
 });
 

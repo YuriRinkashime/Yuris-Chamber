@@ -1,8 +1,55 @@
-import { Events, EmbedBuilder, PermissionFlagsBits } from 'discord.js';
-import { getColor } from '../config/bot.js';
+import { Events, PermissionFlagsBits, escapeMarkdown } from 'discord.js';
 import { getWelcomeConfig } from '../utils/database.js';
 import { formatWelcomeMessage } from '../utils/welcome.js';
+import {
+  buildV2Payload,
+  createContainer,
+  safeThumbnailSection,
+  separator,
+  textDisplay,
+  truncateText,
+} from '../utils/componentsV2.js';
 import { logger } from '../utils/logger.js';
+
+export function buildGoodbyeCardPayload({ member, guild, user, welcomeConfig = {}, content }) {
+  const formatData = { user, guild, member };
+  const displayName = escapeMarkdown(
+    truncateText(member?.displayName ?? user?.globalName ?? user?.username ?? user?.tag ?? 'Member', 80),
+  );
+  const title = formatWelcomeMessage(
+    welcomeConfig.leaveEmbed?.title || `See you next time, ${displayName}`,
+    formatData,
+  );
+  const footerText = welcomeConfig.leaveEmbed?.footer
+    ? formatWelcomeMessage(welcomeConfig.leaveEmbed.footer, formatData)
+    : `Thanks for hanging out at ${guild?.name || 'BANORANT CAFE'}`;
+
+  const avatarUrl = member?.displayAvatarURL?.({ size: 256 }) ?? user?.displayAvatarURL?.({ size: 256 });
+  const memberCount = guild?.memberCount != null
+    ? `${Number(guild.memberCount).toLocaleString('en-US')} members remaining`
+    : 'BANORANT CAFE';
+  const tagLabel = user?.tag || user?.username || 'Member';
+
+  const container = createContainer({
+    accentColor: welcomeConfig.leaveEmbed?.color || 'muted',
+    components: [
+      safeThumbnailSection(
+        [
+          `### 👋 ${truncateText(title, 180)}`,
+          truncateText(content, 2000),
+        ],
+        avatarUrl,
+        displayName,
+      ),
+      separator(),
+      textDisplay(`-# ${truncateText(tagLabel, 80)} · ${memberCount} · ${truncateText(footerText, 160)}`, 260),
+    ],
+  });
+
+  return buildV2Payload(container, {
+    allowedMentions: { parse: [] },
+  });
+}
 
 export default {
   name: Events.GuildMemberRemove,
@@ -37,34 +84,14 @@ export default {
       );
       if (!goodbyeMessage.trim()) return;
 
-      const embedTitle = formatWelcomeMessage(
-        welcomeConfig.leaveEmbed?.title || '👋 Goodbye',
-        formatData,
-      );
-      const embedFooter = welcomeConfig.leaveEmbed?.footer
-        ? formatWelcomeMessage(welcomeConfig.leaveEmbed.footer, formatData)
-        : `Goodbye from ${guild.name}!`;
-
-      if (welcomeConfig.goodbyeStyle === 'embed' && permissions.has(PermissionFlagsBits.EmbedLinks)) {
-        const embed = new EmbedBuilder()
-          .setTitle(embedTitle.slice(0, 256))
-          .setDescription(goodbyeMessage.slice(0, 4096))
-          .setColor(welcomeConfig.leaveEmbed?.color || getColor('error') || 0xed4245)
-          .setThumbnail(user.displayAvatarURL())
-          .addFields(
-            { name: 'User', value: `${user.tag}`, inline: true },
-            { name: 'Member Count', value: String(guild.memberCount), inline: true },
-          )
-          .setTimestamp()
-          .setFooter({ text: embedFooter.slice(0, 2048) });
-
-        await channel.send({ embeds: [embed] });
-      } else {
-        for (let start = 0; start < goodbyeMessage.length; start += 2000) {
-          const content = goodbyeMessage.slice(start, start + 2000);
-          if (content.trim()) await channel.send({ content, allowedMentions: { parse: [] } });
-        }
-      }
+      const payload = buildGoodbyeCardPayload({
+        member,
+        guild,
+        user,
+        welcomeConfig,
+        content: goodbyeMessage,
+      });
+      await channel.send(payload);
     } catch (error) {
       logger.error('Error in guildMemberRemove:', error);
     }

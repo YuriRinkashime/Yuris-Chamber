@@ -9,7 +9,7 @@ import {
   TextInputStyle,
 } from 'discord.js';
 import { canManageServer } from '../utils/permissionGuard.js';
-import { applyRankRoles, rankRoleFeedback, rankRoleList, rankRoleProblem } from './rankRoles.js';
+import { applyRankRoles, getRankRoles, rankRoleFeedback, rankRoleList, rankRoleProblem, resolveRankRole } from './rankRoles.js';
 import { VALO_REGIONS } from '../config/env.js';
 import { RANKS } from '../config/valorant.js';
 import {
@@ -209,11 +209,42 @@ export async function configureRankAutoSync(interaction) {
   });
 }
 
+export async function buildRankRolesPayload(client, guild, names = RANKS) {
+  const mappings = await getRankRoles(client, guild.id);
+  let ready = 0;
+  const lines = names.map((name) => {
+    const { role, source, missing } = resolveRankRole(guild, mappings, name);
+    if (role) {
+      ready += 1;
+      const badge = source === 'configured' ? 'mapped' : 'name match';
+      return `• **${name}** → <@&${role.id}> *(${badge})*`;
+    }
+    return `• **${name}** → ${missing ? '⚠️ missing' : '⚠️ ambiguous'}`;
+  });
+
+  const guildName = String(guild?.name || 'Server').trim() || 'Server';
+  const container = createContainer({
+    accentColor: ready === names.length ? 'success' : 'valorant',
+    components: [
+      textDisplay(
+        `### 🎯 ${guildName} · VALORANT Rank Roles\n**${ready} / ${names.length}** tiers resolved.`,
+        260,
+      ),
+      separator(),
+      textDisplay(lines.join('\n'), 2000),
+      separator(),
+      textDisplay('-# Use /ranklink setrole <tier> <role> for custom mappings or /setroles create-ranks to create missing roles.', 180),
+    ],
+  });
+
+  return buildV2Payload(container, { edit: true, allowedMentions: { parse: [] } });
+}
+
 export async function configureRankRole(i, action) {
   if (!i.deferred) await i.deferReply({ flags: MessageFlags.Ephemeral });
   const reply = content => i.editReply({ content, allowedMentions: { parse: [] } });
   if (!i.guildId || !hasRankLinkAdminAccess(i)) return reply('Manage Server or Administrator permission is required.');
-  if (action === 'roles') return reply(await rankRoleList(i.client, i.guild));
+  if (action === 'roles') return i.editReply(await buildRankRolesPayload(i.client, i.guild));
 
   const tier = i.options.getString('tier', true);
   const role = i.options.getRole('role', true);
