@@ -88,7 +88,11 @@ export default [
       const voiceChannelId = player.voiceChannelId;
       if (guildMusicConfig?.stay247?.enabled) {
         await player.stopPlaying(true, false);
-        await music.panels.retirePanel(interaction.client, interaction.guildId, { disableOnly: true });
+        await music.panels.retirePanel(interaction.client, interaction.guildId, {
+          disableOnly: true,
+          player,
+          guildConfig: guildMusicConfig,
+        });
         if (voiceChannelId) await clearVoiceChannelStatus(interaction.client, voiceChannelId);
       } else {
         await player.destroy('StoppedByButton');

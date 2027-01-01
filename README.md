@@ -1,4 +1,4 @@
-# Yuri's Chamber (`v4.3.0`)
+# Yuri's Chamber (`v4.3.1`)
 
 Modular Discord bot built for **VALORANT** communities (originally tailored for **BANORANT PH**), combining live Riot/VALORANT tooling, resilient Lavalink v4 music playback, temporary squad voice rooms, moderation with private audit views, leveling, verification, and server administration.
 

@@ -3,6 +3,7 @@
 import { escapeMarkdown } from 'discord.js';
 import { logger } from '../../utils/logger.js';
 import { getLevelingConfig, getXpForLevel, getUserLevelData, normalizeLevelData } from './leveling.js';
+import { syncMemberLevelRole } from './levelRoleSyncService.js';
 import { logEvent, EVENT_TYPES } from '../loggingService.js';
 import { formatLogLine } from '../../utils/logging/logEmbeds.js';
 import { getUserLevelKey } from '../../utils/database/keys.js';
@@ -59,14 +60,14 @@ export const addXp = wrapServiceBoundary(async function addXp(client, guild, mem
     if (!levelData) return null;
     const didLevelUp = levelData.level > initialLevel;
     if (didLevelUp) {
-      const unlockedRoleIds = [];
-      for (let level = initialLevel + 1; level <= levelData.level; level++) {
-        const role = config.roleRewards?.[level];
-        if (role) {
-          const awarded = await awardRoleReward(guild, member, role, level);
-          if (awarded) unlockedRoleIds.push(role);
-        }
-      }
+      const syncResult = await syncMemberLevelRole(
+        guild,
+        member,
+        config.roleRewards || {},
+        levelData.level,
+        { reason: `Level ${levelData.level} reward` },
+      );
+      const unlockedRoleIds = syncResult.addedRoleId ? [syncResult.addedRoleId] : [];
       if (config.announceLevelUp) {
         await sendLevelUpAnnouncement(guild, member, levelData, config, unlockedRoleIds);
       }
@@ -105,28 +106,6 @@ export const addXp = wrapServiceBoundary(async function addXp(client, guild, mem
   operation: 'addXp',
   userMessage: 'Failed to award XP. Please try again.',
 });
-
-async function awardRoleReward(guild, member, roleId, level) {
-  try {
-    const role = guild.roles.cache.get(roleId);
-
-    if (!role) {
-      logger.warn(`Role ${roleId} not found for level ${level} reward in guild ${guild.id}`);
-      return false;
-    }
-
-    if (member.roles.cache.has(roleId)) {
-      return true;
-    }
-
-    await member.roles.add(role, `Level ${level} reward`);
-    logger.info(`✅ Awarded role ${role.name} to ${member.user.tag} for reaching level ${level}`);
-    return true;
-  } catch (error) {
-    logger.error(`Failed to award role reward to ${member.user.id}:`, error);
-    return false;
-  }
-}
 
 export function buildLevelUpPayload({ guild, member, levelData, config = {}, unlockedRoleIds = [] }) {
   const user = member?.user;

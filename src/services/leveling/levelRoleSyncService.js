@@ -1,3 +1,4 @@
+import { PermissionFlagsBits } from 'discord.js';
 import { logger } from '../../utils/logger.js';
 import { getLevelingConfig, getUserLevelData, updateLevelRewards } from './leveling.js';
 
@@ -41,19 +42,136 @@ async function listLevelUserIds(client, guildId) {
     return [...userIds];
 }
 
-async function tryAwardRole(member, roleId, level) {
-    const role = member.guild.roles.cache.get(roleId) || (await member.guild.roles.fetch(roleId).catch(() => null));
-    if (!role || member.roles.cache.has(roleId)) return false;
+/**
+ * Determine the single highest configured milestone role where milestoneLevel <= memberLevel.
+ * Returns { targetLevel, targetRoleId, allRewardRoleIds }.
+ */
+export function resolveTargetLevelRole(roleRewards, memberLevel) {
+    const level = Number(memberLevel ?? 0);
+    const entries = Object.entries(roleRewards || {})
+      .map(([lvlStr, roleId]) => [Number(lvlStr), typeof roleId === 'string' ? roleId.trim() : ''])
+      .filter(([lvl, roleId]) => Number.isInteger(lvl) && lvl > 0 && roleId.length > 0)
+      .sort((a, b) => a[0] - b[0]);
 
-    await member.roles.add(role, `Level ${level} reward (startup sync)`);
+    const allRewardRoleIds = [...new Set(entries.map(([, roleId]) => roleId))];
+    let targetLevel = null;
+    let targetRoleId = null;
+
+    if (Number.isFinite(level)) {
+      for (const [milestoneLevel, roleId] of entries) {
+        if (milestoneLevel <= level) {
+          targetLevel = milestoneLevel;
+          targetRoleId = roleId;
+        }
+      }
+    }
+
+    return { targetLevel, targetRoleId, allRewardRoleIds };
+}
+
+/**
+ * Check whether the bot can safely assign/remove a reward role under Discord permissions and hierarchy.
+ */
+export function canManageLevelRole(guild, role) {
+    if (!role || role.id === guild?.id || role.managed || role.editable === false) {
+      return false;
+    }
+    const me = guild?.members?.me;
+    if (me?.permissions && typeof me.permissions.has === 'function' && !me.permissions.has(PermissionFlagsBits.ManageRoles)) {
+      return false;
+    }
+    if (
+      me?.roles?.highest
+      && typeof me.roles.highest.position === 'number'
+      && typeof role.position === 'number'
+      && !(role.position < me.roles.highest.position)
+    ) {
+      return false;
+    }
     return true;
 }
 
-export async function reconcileLevelRoles(client, guildId = null) {
+async function resolveGuildRole(guild, roleId, fallbackRole = null) {
+    return (
+      guild?.roles?.cache?.get?.(roleId)
+      || (typeof guild?.roles?.fetch === 'function' ? await guild.roles.fetch(roleId).catch(() => null) : null)
+      || fallbackRole
+      || null
+    );
+}
+
+/**
+ * Enforce single-tier level reward roles for a member:
+ * - Add the single highest earned milestone role (if missing and manageable).
+ * - Remove every other configured level reward role the member currently holds.
+ */
+export async function syncMemberLevelRole(guild, member, roleRewards, memberLevel, { reason = 'Level role sync' } = {}) {
+    const { targetLevel, targetRoleId, allRewardRoleIds } = resolveTargetLevelRole(roleRewards, memberLevel);
+    const result = {
+      targetLevel,
+      targetRoleId,
+      addedRoleId: null,
+      removedRoleIds: [],
+      errors: 0,
+    };
+
+    if (!guild || !member?.roles?.cache || allRewardRoleIds.length === 0) {
+      return result;
+    }
+
+    // 1. Add target role if earned and not already held
+    if (targetRoleId && !member.roles.cache.has(targetRoleId)) {
+      const role = await resolveGuildRole(guild, targetRoleId);
+      if (!role) {
+        logger.warn(`Role ${targetRoleId} not found for level ${targetLevel} reward in guild ${guild.id}`);
+        result.errors += 1;
+      } else if (!canManageLevelRole(guild, role)) {
+        logger.warn(`Cannot manage level ${targetLevel} reward role ${role.id} in guild ${guild.id} (hierarchy/managed/permissions)`);
+        result.errors += 1;
+      } else if (typeof member.roles.add === 'function') {
+        try {
+          await member.roles.add(role, `${reason} (Level ${targetLevel})`);
+          result.addedRoleId = targetRoleId;
+          logger.info(`✅ Awarded role ${role.name ?? role.id} to ${member.user?.tag ?? member.id} for reaching level ${targetLevel}`);
+        } catch (error) {
+          result.errors += 1;
+          logger.warn(`Failed to award level ${targetLevel} role ${role.id} to ${member.id ?? member.user?.id} in guild ${guild.id}:`, error.message);
+        }
+      }
+    }
+
+    // 2. Remove every other configured level reward role currently held by the member
+    for (const roleId of allRewardRoleIds) {
+      if (roleId === targetRoleId) continue;
+      if (!member.roles.cache.has(roleId)) continue;
+
+      const role = await resolveGuildRole(guild, roleId, member.roles.cache.get(roleId));
+      if (!role) continue;
+      if (!canManageLevelRole(guild, role)) {
+        logger.warn(`Cannot remove outdated level reward role ${role.id} from ${member.id ?? member.user?.id} in guild ${guild.id} (hierarchy/managed/permissions)`);
+        result.errors += 1;
+        continue;
+      }
+      if (typeof member.roles.remove !== 'function') continue;
+
+      try {
+        await member.roles.remove(role, `${reason} (single-tier cleanup)`);
+        result.removedRoleIds.push(roleId);
+      } catch (error) {
+        result.errors += 1;
+        logger.warn(`Failed to remove outdated level role ${role.id} from ${member.id ?? member.user?.id} in guild ${guild.id}:`, error.message);
+      }
+    }
+
+    return result;
+}
+
+export async function reconcileLevelRoles(client, guildId = null, { userId = null } = {}) {
     const summary = {
         scannedGuilds: 0,
         prunedRewardEntries: 0,
         rolesReAwarded: 0,
+        rolesRemoved: 0,
         errors: 0,
     };
 
@@ -98,28 +216,19 @@ export async function reconcileLevelRoles(client, guildId = null) {
 
             if (Object.keys(rewards).length === 0) continue;
 
-            const userIds = await listLevelUserIds(client, guild.id);
+            const userIds = userId ? [userId] : await listLevelUserIds(client, guild.id);
 
-            for (const userId of userIds) {
-                const levelData = await getUserLevelData(client, guild.id, userId);
-                const member = await guild.members.fetch(userId).catch(() => null);
+            for (const uid of userIds) {
+                const levelData = await getUserLevelData(client, guild.id, uid);
+                const member = await guild.members.fetch(uid).catch(() => null);
                 if (!member) continue;
 
-                for (const [levelStr, roleId] of Object.entries(rewards)) {
-                    const requiredLevel = Number(levelStr);
-                    if (!Number.isFinite(requiredLevel) || levelData.level < requiredLevel) continue;
-
-                    try {
-                        const awarded = await tryAwardRole(member, roleId, requiredLevel);
-                        if (awarded) summary.rolesReAwarded += 1;
-                    } catch (awardError) {
-                        summary.errors += 1;
-                        logger.warn(
-                            `Could not re-award level ${requiredLevel} role to ${userId} in guild ${guild.id}:`,
-                            awardError.message,
-                        );
-                    }
-                }
+                const res = await syncMemberLevelRole(guild, member, rewards, levelData.level, {
+                    reason: 'Level role sync',
+                });
+                if (res.addedRoleId) summary.rolesReAwarded += 1;
+                summary.rolesRemoved += res.removedRoleIds.length;
+                summary.errors += res.errors;
             }
         } catch (error) {
             summary.errors += 1;
