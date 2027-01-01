@@ -770,7 +770,9 @@ test('Music stop waits for pending refresh and retains the panel after a transie
   finish();
   await Promise.all([refresh, stop]);
   assert.deepEqual(completed, [false, true]);
-  assert.equal(tracker.get('g'), null);
+  assert.equal(tracker.get('g')?.channelId, 'tc');
+  assert.equal(tracker.get('g')?.messageId, 'msg');
+  assert.equal(tracker.get('g')?.idle, true);
 });
 
 test('Music refresh and stop only edit components and never replace a V2 message on 50035', async () => {

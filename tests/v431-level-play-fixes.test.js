@@ -618,6 +618,7 @@ test('v4.3.1 | voice reset waits event-driven for fresh credentials despite dela
   assert.doesNotMatch(errPanelText, /Music Player · Idle/);
 
   // 4. When trackError fails with NO existing panel (e.g. instant fail before trackStart), sends V2 error card to music channel
+  music.panels.delete(guildId);
   const secondTrack = {
     encoded: 'yt-encoded-2',
     info: { title: 'Instant Fail Track', author: 'Band', sourceName: 'youtube', identifier: 'yt2' },

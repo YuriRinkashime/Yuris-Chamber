@@ -5,6 +5,7 @@ import { scheduleInterval } from '../utils/taskTimers.js';
 import {
   buildV2Payload,
   createContainer,
+  extractV2InteractiveComponents,
   isLegacyV2EditError,
   isValidHttpsUrl,
   section,
@@ -252,12 +253,80 @@ export function buildControlPanelPayload(player, guildConfig = null, { disabled 
   return buildV2Payload(container, { edit });
 }
 
+function hasComponentsV2Flag(message) {
+  if (!message || typeof message !== 'object') return false;
+  if (typeof message.flags?.has === 'function') {
+    return message.flags.has(MessageFlags.IsComponentsV2);
+  }
+  if (typeof message.flags === 'number') {
+    return (message.flags & MessageFlags.IsComponentsV2) !== 0;
+  }
+  if (typeof message.flags?.bitfield === 'number' || typeof message.flags?.bitfield === 'bigint') {
+    return (BigInt(message.flags.bitfield) & BigInt(MessageFlags.IsComponentsV2)) !== 0n;
+  }
+  return false;
+}
+
 function panelEdit(message, player, guildConfig, disabled = false, { notice = null } = {}) {
   const payload = buildControlPanelPayload(player, guildConfig, { disabled, edit: true, notice });
-  if (!(message.flags & MessageFlags.IsComponentsV2) && (message.content || message.embeds?.length)) {
+  if (!hasComponentsV2Flag(message) && (message.content || message.embeds?.length)) {
     return { ...payload, content: null, embeds: [] };
   }
   return payload;
+}
+
+/**
+ * Fetch the true newest message in a channel via `channel.messages.fetch({ limit: 1 })`,
+ * falling back safely to `channel.lastMessageId` if `messages.fetch` is unavailable in
+ * mocks or fails (e.g. missing ReadMessageHistory permissions).
+ */
+export async function fetchLatestMessage(channel) {
+  if (!channel) return { id: null, message: null };
+
+  const fallbackId = channel.lastMessageId ?? null;
+  if (typeof channel.messages?.fetch === 'function') {
+    try {
+      const fetched = await channel.messages.fetch({ limit: 1 });
+      if (fetched) {
+        let latest = null;
+        if (typeof fetched.first === 'function') {
+          latest = fetched.first() ?? null;
+        } else if (fetched instanceof Map) {
+          latest = fetched.values().next().value ?? null;
+        } else if (Array.isArray(fetched)) {
+          latest = fetched[0] ?? null;
+        } else if (typeof fetched === 'object' && typeof fetched.id === 'string') {
+          latest = fetched;
+        }
+        if (latest?.id) {
+          return { id: latest.id, message: latest };
+        }
+        if (typeof fetched.first === 'function' || fetched instanceof Map || Array.isArray(fetched)) {
+          return { id: null, message: null };
+        }
+      }
+    } catch {
+      // Fall back to channel.lastMessageId when fetch({ limit: 1 }) is unavailable or denied.
+    }
+  }
+
+  return { id: fallbackId, message: null };
+}
+
+export function isBotMusicPanelMessage(message, botUserId) {
+  if (!message || !botUserId || typeof message.edit !== 'function') return false;
+  if (message.author?.id !== botUserId) return false;
+  if (!hasComponentsV2Flag(message)) return false;
+
+  const buttons = extractV2InteractiveComponents(message);
+  if (!buttons.length) return false;
+
+  const ids = new Set(
+    buttons
+      .map((btn) => btn?.custom_id ?? btn?.customId)
+      .filter((id) => typeof id === 'string'),
+  );
+  return ids.has(MUSIC_BUTTON_IDS.TOGGLE) || ids.has(MUSIC_BUTTON_IDS.STOP);
 }
 
 function makeIdleSnapshot(player) {
@@ -356,8 +425,9 @@ export class ControlPanelTracker {
     this.stopAutoTick(guildId);
     if (guildConfig) this.lastGuildConfig.set(guildId, guildConfig);
 
+    const existing = this.panels.get(guildId);
     const track = player.queue?.current;
-    if (!this.panels.has(guildId) || !track || player.paused || track.info?.isStream) {
+    if (!existing || existing.idle || !track || player.paused || track.info?.isStream) {
       return false;
     }
 
@@ -381,7 +451,8 @@ export class ControlPanelTracker {
 
   async runAutoTick(client, player) {
     const guildId = player?.guildId;
-    if (!guildId || !this.panels.has(guildId)) {
+    const existing = guildId ? this.panels.get(guildId) : null;
+    if (!guildId || !existing || existing.idle) {
       if (guildId) this.stopAutoTick(guildId);
       return false;
     }
@@ -430,13 +501,27 @@ export class ControlPanelTracker {
 
     const existing = this.panels.get(guildId);
     if (!existing) return;
-    this.panels.delete(guildId);
+
+    let target = existing;
+    if (disableOnly) {
+      // Keep tracking the retired Idle panel so subsequent /play, /search, /nowplaying,
+      // or trackStart can edit it in place (if still newest) or delete it (if chat moved on).
+      target = {
+        channelId: existing.channelId,
+        messageId: existing.messageId,
+        message: existing.message ?? null,
+        idle: true,
+      };
+      this.panels.set(guildId, target);
+    } else {
+      this.panels.delete(guildId);
+    }
 
     // A refresh that already sent its edit must finish before the final disable.
     return Mutex.runExclusive(this.getLockKey(guildId), async () => {
       this.inFlight.add(guildId);
       try {
-        return await this.retireMessage(client, guildId, existing, {
+        return await this.retireMessage(client, guildId, target, {
           disableOnly,
           player,
           guildConfig: savedConfig,
@@ -449,20 +534,60 @@ export class ControlPanelTracker {
   }
 
   async retireMessage(client, guildId, existing, { disableOnly = false, player = null, guildConfig = null, notice = null } = {}) {
+    this.stopAutoTick(guildId);
+    if (!existing) return;
+
     try {
-      const channel = await this.resolveChannel(client, existing.channelId);
-      const message = await channel?.messages?.fetch?.(existing.messageId).catch(() => null);
+      let channel;
+      try {
+        channel = await this.resolveChannel(client, existing.channelId, { throwOnMissing: true });
+      } catch (error) {
+        if (isMissingResourceError(error) && this.panels.get(guildId) === existing) {
+          this.panels.delete(guildId);
+        }
+        return;
+      }
+      if (!channel) return;
+
+      let message = null;
+      if (typeof channel.messages?.fetch === 'function') {
+        message = await channel.messages.fetch(existing.messageId).catch((error) => {
+          if (isMissingResourceError(error) && this.panels.get(guildId) === existing) {
+            this.panels.delete(guildId);
+          }
+          return null;
+        });
+      } else {
+        message = existing.message ?? null;
+      }
       if (!message) return;
 
       const idlePlayer = makeIdleSnapshot(player);
       const disabledPayload = panelEdit(message, idlePlayer, guildConfig, true, { notice });
       if (disableOnly) {
-        await message.edit(disabledPayload).catch(() => {});
+        try {
+          await message.edit(disabledPayload);
+          if (this.panels.get(guildId) === existing) {
+            this.panels.set(guildId, {
+              channelId: existing.channelId,
+              messageId: message.id || existing.messageId,
+              message,
+              idle: true,
+            });
+          }
+        } catch (error) {
+          if (isMissingResourceError(error) && this.panels.get(guildId) === existing) {
+            this.panels.delete(guildId);
+          }
+        }
       } else {
         await message.delete().catch(async (error) => {
           if (isIgnorableDeleteError(error)) return;
           await message.edit?.(disabledPayload).catch(() => {});
         });
+        if (this.panels.get(guildId) === existing) {
+          this.panels.delete(guildId);
+        }
       }
     } catch (error) {
       logger.debug(`Could not retire music control panel for guild ${guildId}: ${error?.message}`);
@@ -472,7 +597,9 @@ export class ControlPanelTracker {
   async deleteTrackedMessage(client, guildId, existing, { player = null, guildConfig = null } = {}) {
     try {
       const channel = await this.resolveChannel(client, existing.channelId);
-      const message = await channel?.messages?.fetch?.(existing.messageId).catch(() => null);
+      const message = typeof channel?.messages?.fetch === 'function'
+        ? await channel.messages.fetch(existing.messageId).catch(() => null)
+        : (existing.message ?? null);
       if (!message) return;
 
       await message.delete().catch(async (error) => {
@@ -508,41 +635,76 @@ export class ControlPanelTracker {
           return null;
         }
 
-        // Sticky single-panel rule 1: if tracked panel is in the SAME channel AND still the newest message,
-        // edit it in place (zero delete flicker, 1 message total).
+        const needsLatestCheck = !existing || existing.channelId === targetChannelId;
+        const latest = needsLatestCheck ? await fetchLatestMessage(channel) : { id: null, message: null };
+        if (this.pending.get(guildId) !== token || (this.generation.get(guildId) ?? 0) !== startGen) {
+          return null;
+        }
+
+        let deletedOrMissing = false;
+
+        // Sticky single-panel rule 1: if tracked panel (active OR retired Idle) is in the SAME channel
+        // AND is still the newest message, edit it in place (zero delete flicker, 1 message total).
         if (
           existing
           && existing.channelId === targetChannelId
-          && channel.lastMessageId
-          && channel.lastMessageId === existing.messageId
+          && latest.id
+          && latest.id === existing.messageId
         ) {
-          const existingMessage = await channel.messages?.fetch?.(existing.messageId).catch((error) => {
-            if (isMissingResourceError(error) && this.panels.get(guildId) === existing) {
-              this.panels.delete(guildId);
-            }
-            return null;
-          });
+          let existingMessage = latest.message?.edit ? latest.message : null;
+          if (!existingMessage && typeof channel.messages?.fetch === 'function') {
+            existingMessage = await channel.messages.fetch(existing.messageId).catch((error) => {
+              if (isMissingResourceError(error)) {
+                if (this.panels.get(guildId) === existing) this.panels.delete(guildId);
+                deletedOrMissing = true;
+              }
+              return null;
+            });
+          } else if (!existingMessage && existing.message?.edit) {
+            existingMessage = existing.message;
+          }
           if (this.pending.get(guildId) !== token || (this.generation.get(guildId) ?? 0) !== startGen) {
             return null;
           }
           if (existingMessage?.edit) {
             try {
               await existingMessage.edit(panelEdit(existingMessage, player, effectiveConfig));
+              this.set(guildId, targetChannelId, existingMessage.id || existing.messageId);
               this.lastUpdatedAt.set(guildId, Date.now());
               return existingMessage;
             } catch (error) {
+              if (isMissingResourceError(error)) {
+                if (this.panels.get(guildId) === existing) this.panels.delete(guildId);
+                deletedOrMissing = true;
+              }
               logger.debug(`Sticky in-place edit failed in guild ${guildId}; reposting: ${error?.message}`);
             }
           }
         }
 
-        // Sticky single-panel rule 2: another message appeared after the panel, channel changed, or no panel yet ->
-        // delete the old tracked panel cleanly and send a fresh Now Playing card at the bottom.
+        // Post-restart adoption: if tracker has no entry for this guild, inspect the single fetched
+        // latest message — if it is our bot's Components V2 music panel, adopt and edit it in place.
+        if (!existing && latest.message && isBotMusicPanelMessage(latest.message, client?.user?.id)) {
+          try {
+            await latest.message.edit(panelEdit(latest.message, player, effectiveConfig));
+            this.set(guildId, targetChannelId, latest.message.id);
+            this.lastUpdatedAt.set(guildId, Date.now());
+            return latest.message;
+          } catch (error) {
+            logger.debug(`Post-restart panel adoption edit failed in guild ${guildId}; posting fresh panel: ${error?.message}`);
+          }
+        }
+
+        // Sticky single-panel rule 2: another message appeared after the panel (even while Idle),
+        // channel changed, or no panel yet -> delete the old tracked panel cleanly and send a fresh
+        // Now Playing card at the bottom.
         if (existing) {
           if (this.panels.get(guildId) === existing) this.panels.delete(guildId);
-          await this.deleteTrackedMessage(client, guildId, existing, { player, guildConfig: effectiveConfig });
-          if (this.pending.get(guildId) !== token || (this.generation.get(guildId) ?? 0) !== startGen) {
-            return null;
+          if (!deletedOrMissing) {
+            await this.deleteTrackedMessage(client, guildId, existing, { player, guildConfig: effectiveConfig });
+            if (this.pending.get(guildId) !== token || (this.generation.get(guildId) ?? 0) !== startGen) {
+              return null;
+            }
           }
         }
 
@@ -611,7 +773,7 @@ export class ControlPanelTracker {
     });
     if (this.panels.get(guildId) !== existing || !message?.edit) return false;
 
-    const editPayload = panelEdit(message, player, guildConfig);
+    const editPayload = panelEdit(message, player, guildConfig, Boolean(existing.idle));
     try {
       await message.edit(editPayload);
       this.lastUpdatedAt.set(guildId, Date.now());
@@ -624,7 +786,7 @@ export class ControlPanelTracker {
       }
       // Editing a legacy pre-V2 message with Components V2 flags fails on Discord:
       // fall back cleanly by sending a new V2 panel message without crashing (never during auto-tick).
-      if (allowFallbackSend && !(message.flags & MessageFlags.IsComponentsV2) && isLegacyV2EditError(error)
+      if (allowFallbackSend && !hasComponentsV2Flag(message) && isLegacyV2EditError(error)
           && channel?.send && this.panels.get(guildId) === existing) {
         logger.debug(`Legacy music panel edit failed in guild ${guildId}; replacing with V2 panel: ${error?.message}`);
         await message.delete?.().catch(() => {});
