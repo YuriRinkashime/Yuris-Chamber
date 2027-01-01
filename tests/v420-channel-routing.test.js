@@ -98,10 +98,10 @@ test('v4.2.0 | /channelrules enforces command/category precedence, bypasses, voi
   };
   await loadCommands(client);
 
-  // Command metadata is guild-only and gated to ManageGuild
+  // Command metadata is guild-only and gated to Administrator
   const cmdJson = channelrulesCommand.data.toJSON();
   assert.deepEqual(cmdJson.contexts, [InteractionContextType.Guild]);
-  assert.equal(cmdJson.default_member_permissions, String(P.ManageGuild));
+  assert.equal(cmdJson.default_member_permissions, String(P.Administrator));
 
   // Autocomplete lists matching command names
   const autoChoices = await channelrulesCommand.autocomplete(
@@ -111,7 +111,7 @@ test('v4.2.0 | /channelrules enforces command/category precedence, bypasses, voi
   assert.ok(autoChoices.some((c) => c.value === 'play'));
   assert.ok(autoChoices.length <= 25);
 
-  const runRuleCmd = async (sub, args = {}, { userId = 'admin-1', permissions = perms(P.ManageGuild) } = {}) => {
+  const runRuleCmd = async (sub, args = {}, { userId = 'admin-1', permissions = perms(P.Administrator) } = {}) => {
     const i = {
       client,
       guild,
@@ -891,6 +891,7 @@ test('v4.2.0 | regressions: blocked Music command never defers publicly, partial
     guildId: guild.id,
     id: 'int-auto-cr',
     commandName: 'channelrules',
+    memberPermissions: perms(P.Administrator),
     createdTimestamp: Date.now(),
     user: { id: 'admin-1', tag: 'Admin#0001' },
     options: { getFocused: () => 'rank' },

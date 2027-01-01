@@ -1,3 +1,4 @@
+import { isServerAdmin, denyAdmin } from '../../utils/permissionGuard.js';
 import { randomBytes } from 'node:crypto';
 import { ExpiringMap } from '../../utils/expiringMap.js';
 export { endSimpleGiveaway } from '../../services/giveawayService.js';
@@ -72,11 +73,12 @@ export default {
         .setDescription('Ping a user when the giveaway is posted')
         .setRequired(false),
     )
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
   category: 'fun',
 
   async execute(interaction) {
+    if (!isServerAdmin(interaction)) return denyAdmin(interaction);
     const channel = interaction.options.getChannel('channel') || interaction.channel;
     const minLevel = interaction.options.getInteger('min_level');
     const ageRole = interaction.options.getRole('min_age_range');

@@ -1,4 +1,4 @@
-# Yuri's Chamber (`v4.2.0`)
+# Yuri's Chamber (`v4.2.1`)
 
 Modular Discord bot built for **VALORANT** communities (originally tailored for **BANORANT PH**), combining live Riot/VALORANT tooling, resilient Lavalink v4 music playback, temporary squad voice rooms, moderation with private audit views, leveling, verification, and server administration.
 
@@ -6,25 +6,38 @@ Modular Discord bot built for **VALORANT** communities (originally tailored for 
 
 - **Runtime:** Node.js `>=20.19.0` (CI & recommended production runtime: **Node.js 24**, ESM `"type": "module"`)
 - **Discord:** `discord.js` v14 with **Discord Components V2** (`MessageFlags.IsComponentsV2`)
-- **Database:** `mongodb` v7 (with optional local-only in-memory storage for offline development/testing)
+- **Database:** `mongodb` v7, with 8s server selection, 20s socket timeout and 60s idle connection expiry (with optional local-only in-memory storage for offline development/testing)
 - **Validation:** `zod` v4
 - **Music:** `lavalink-client` v2 supporting **Lavalink v4.2+ (Discord DAVE E2EE voice)**
 - **Logging & Scheduling:** `winston`, `winston-daily-rotate-file`, `node-cron`
 
 ---
 
-## Features & Commands (64 Slash Commands)
+## Features & Commands (65 Slash Commands)
 
-### Music & 24/7 Lavalink v4 (17)
+### Who can use each command
+
+Discord hides restricted commands from regular members by default. The bot checks permissions again when a command runs, including after a Discord permission override. The private `/help` menu filters categories and pages for each viewer.
+
+- **Members** can queue music, check levels, update their rank, manage personal crosshairs and control their own squad room.
+- **Manage Server** also unlocks lobby configuration, server crosshair edits, nickname administration and Rank Hub management.
+- **Administrators and bot owners** see the full help catalog and can use moderation, configuration, polls, giveaways, `/dj` and `/247`.
+- **Only users listed in `OWNER_IDS`** can run `/owner`, `/status`, `/botstatus` and `/synclevels`. Discord may show these commands to other administrators, who receive a private denial.
+
+### Music & 24/7 Lavalink v4 (18)
 Multi-node Lavalink failover with DAVE E2EE readiness diagnostics, YouTube → SoundCloud search fallback, Components V2 live control panel & queue views, DJ permission guard, LRCLIB lyrics with YouTube live/session title normalization, personal saved playlists (up to 10 playlists × 100 tracks), audio filter presets, and persistent 24/7 voice restore.
 
-- `/play`, `/pause`, `/resume`, `/skip`, `/stop`, `/queue`, `/nowplaying`, `/seek`, `/volume`, `/loop`, `/shuffle`, `/autoplay`, `/filter`, `/lyrics`, `/247`, `/dj`, `/playlist`
+- `/play`, `/pause`, `/resume`, `/skip`, `/stop`, `/queue`, `/nowplaying`, `/seek`, `/volume`, `/loop`, `/shuffle`, `/autoplay`, `/filter`, `/lyrics`, `/247`, `/dj`, `/playlist`, `/reconnect`
+
+Join the bot’s voice channel to use `/play` without DJ privileges, even when other listeners are present. By default, Music commands work in voice and stage text chats regardless of the command or category routes in `/channelrules`. Playback controls keep their DJ and requester checks.
+
+After a node restart, 24/7 players request fresh Discord voice credentials. Idle players also refresh stale sessions before playback. In the same voice channel, anyone can use `/reconnect` while idle. During playback, a DJ or server manager can reconnect and preserve the queue, playback position for seekable tracks, pause state and 24/7 setting.
 
 ### VALORANT Live Stats, Rank Link, Crosshairs, LFG, Scrim & Roster (7)
 - `/valostats` — Live account level, current & peak rank, RR, and last-5 compact `stored-matches` summary (W/L, map, agent, K/D/A) via HenrikDev API in a Components V2 card.
-- `/ranklink` (`link`, `sync`, `view`, `unlink`, `panel`, `autosync`) — Link a Riot ID per server, post a one-click Components V2 **Rank Hub** panel (link + sync modal, manual refresh, private stats), and run scheduled 15-minute background rank auto-sync (up to 4 stale members per tick, 6-hour freshness window, 429-safe).
+- `/ranklink` (`link`, `sync`, `view`, `unlink`, `panel`, `autosync`, `setrole`, `roles`) — Link a Riot ID and apply the live rank immediately, post a one-click Components V2 **Rank Hub** panel (link + sync modal, manual refresh, private stats), and run scheduled 15-minute background rank auto-sync (up to 4 stale members per tick, 6-hour freshness window, 429-safe).
 - `/crosshair` — Save, browse (autocomplete), share, and delete personal (up to 15) and server (up to 40) crosshair codes with optional HenrikDev PNG previews.
-- `/lfg` — Components V2 squad finder cards with channel-aware mode defaults (`#lfg-ranked`, `#lfg-unrated`, `#lfg-swiftplay`, `#lfg-custom`, `#lfg-other-games`), clean `Other Games` support, live join/leave slots, roster-only pings, close controls, and 30-minute auto-expiry.
+- `/lfg` — Components V2 squad finder cards with channel-aware mode defaults (`#lfg-ranked`, `#lfg-unrated`, `#lfg-swiftplay`, `#lfg-custom`, `#lfg-other-games`), clean `Other Games` support, a link to the leader’s voice channel when present, live join/leave slots, roster-only pings, close controls, and 30-minute auto-expiry.
 - `/scrim` — Random or rank-weighted team splitting (from mentions or voice channel), competitive/full map pool selector with exclusions, and side/ban coinflip.
 - `/valorant` — Updated **December 2026 (V26 Act 6 · Patch 13.11)** reference: 30 agents (including Hush, Miks, Veto), 13 maps (active & benched pools including Corrode & Summit), 20 weapons + knife (including Bandit & Warden), and random team comps.
 - `/language` — Bisaya / Tagalog / English community language role selector.
@@ -50,6 +63,11 @@ Staff moderation views stay ephemeral and block public prefix equivalents, backe
 - `/owner`, `/botstatus`, `/status` — Owner-only controls for maintenance mode, per-guild command access toggles, Lavalink node diagnostics/reconnects, persistent bot status, Components V2 telemetry, and graceful shutdown.
 
 ### Roles, Giveaways, Verification & Welcome (7)
+
+Run `/setroles create-ranks` to create missing roles and save their IDs. Use `/ranklink setrole tier role` for a custom mapping and `/ranklink roles` to review all ten tiers. Give the bot **Manage Roles** and position its role above every rank it assigns or removes.
+
+Verification, `/rankupdate`, Riot linking, Rank Hub and background sync use the same mappings. Without a configured role, the bot ignores decoration and punctuation, tries the exact division (such as **Gold 1**), then the base tier (**Gold**). Ambiguous or unsafe matches leave existing roles in place. A successful update removes outdated ranks. Linking reports the live rank, RR and role changes privately.
+
 - `/setroles`, `/deleterole`, `/rankupdate`, `/roleinfo` — VALORANT rank role setup, self-rank updates (24-hour cooldown), and role/user inspection.
 - `/giveaway` — Modal-created timed giveaways with atomic winner claims and rerolls.
 - `/verify` — Components V2 multi-step verification panel (age, gender, and rank selection with role assignment, plus a one-click `Link Riot ID` button on completion).
@@ -65,7 +83,7 @@ Copy `.env.example` to `.env` and configure the variables below:
 | --- | --- | --- | --- |
 | `DISCORD_TOKEN` | Yes | — | Discord bot token. |
 | `CLIENT_ID` | Yes | — | Discord application/client ID for global slash command registration. |
-| `OWNER_IDS` | Recommended | *(blank)* | Comma-separated Discord user IDs granted `/owner` and `/botstatus` access. Leave blank for no owner access. |
+| `OWNER_IDS` | Recommended | *(blank)* | Comma-separated Discord user IDs granted owner command access. Leave blank for no owner access. |
 | `TEST_GUILD_ID` | No | — | Optional test server metadata (slash command deployment remains global). |
 | `MONGODB_URI` | Yes (prod) | — | MongoDB connection string for persistent storage. Required when `NODE_ENV=production`. |
 | `MONGODB_DB` | No | `yuris_chamber` | MongoDB database name. |
@@ -104,7 +122,7 @@ Copy `.env.example` to `.env` and configure the variables below:
    ```bash
    npm start
    ```
-   The bot validates configuration, connects to MongoDB, initializes configured Lavalink nodes, logs into Discord, and registers all 64 slash commands globally.
+   The bot validates configuration, connects to MongoDB, initializes configured Lavalink nodes, logs into Discord, and registers all 65 slash commands globally.
 
 ---
 

@@ -1,3 +1,4 @@
+import { isServerAdmin } from '../../utils/permissionGuard.js';
 import {
   ChannelType,
   InteractionContextType,
@@ -13,7 +14,6 @@ import {
   clearCategoryChannelRule,
   clearCommandChannelRule,
   getChannelRules,
-  hasChannelRulesAdminAccess,
   normalizeCommandKey,
   resetChannelRules,
   setVoiceMusicAllowed,
@@ -38,7 +38,7 @@ export default {
     .setName('channelrules')
     .setDescription('Restrict slash commands or categories to specific channels')
     .setContexts(InteractionContextType.Guild)
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
     .addSubcommand((s) =>
       s
         .setName('set-command')
@@ -153,9 +153,9 @@ export default {
       return interaction.editReply({ content: 'Use this command inside a server.' });
     }
 
-    if (!hasChannelRulesAdminAccess(interaction)) {
+    if (!isServerAdmin(interaction)) {
       return interaction.editReply({
-        content: 'You need **Manage Server** or **Administrator** permission to manage channel rules.',
+        content: 'You need **Administrator** permission to manage channel rules.',
       });
     }
 

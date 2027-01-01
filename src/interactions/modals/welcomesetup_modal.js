@@ -1,9 +1,11 @@
+import { isServerAdmin, denyAdmin } from '../../utils/permissionGuard.js';
 import { MessageFlags } from 'discord.js';
 import { saveWelcomeConfig } from '../../utils/database.js';
 
 export default {
   name: 'welcomesetup_modal',
   async execute(interaction) {
+    if (!isServerAdmin(interaction)) return denyAdmin(interaction);
     // customId: welcomesetup_modal:welcome:CHANNEL_ID
     //        or welcomesetup_modal:goodbye:CHANNEL_ID
     const parts = interaction.customId.split(':');

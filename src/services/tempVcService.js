@@ -1,3 +1,4 @@
+import { canManageServer } from '../utils/permissionGuard.js';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, MessageFlags,
   ModalBuilder, PermissionFlagsBits as P, TextInputBuilder, TextInputStyle } from 'discord.js';
 import { getJoinToCreateChannelsKey as roomsKey, getJoinToCreateConfigKey as configKey } from '../utils/database/keys.js';
@@ -128,7 +129,7 @@ export async function handleTempVoice(oldState, state, client) {
 }
 
 export async function configureTemp(i, action) {
-  if (!i.memberPermissions.has(P.ManageGuild)) return 'Manage Server is required.';
+  if (!canManageServer(i)) return 'Manage Server is required.';
   const { guild, client, options } = i;
   return withGuild(guild, async () => {
     const key = configKey(guild.id);

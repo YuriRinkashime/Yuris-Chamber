@@ -1,4 +1,5 @@
-import { InteractionContextType, SlashCommandBuilder } from 'discord.js';
+import { isServerAdmin, denyAdmin } from '../../utils/permissionGuard.js';
+import { InteractionContextType, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
 import { prepareMusicCommand, checkMusicCommandAccess } from '../../music/helpers.js';
 import { disableStay247, updateGuildMusicConfig } from '../../music/musicState.js';
 
@@ -7,12 +8,14 @@ export default {
   data: new SlashCommandBuilder()
     .setName('247')
     .setDescription('Keep the bot connected to your voice channel 24/7')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
     .setContexts(InteractionContextType.Guild)
     .addBooleanOption((option) => option
       .setName('enabled')
       .setDescription('Enable or disable 24/7 voice persistence (omit to toggle)')),
 
   async execute(interaction) {
+    if (!isServerAdmin(interaction)) return denyAdmin(interaction);
     if (!await prepareMusicCommand(interaction)) return;
 
     const explicit = interaction.options.getBoolean('enabled');

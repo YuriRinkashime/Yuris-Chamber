@@ -41,6 +41,9 @@ test('Mongo distinguishes faults, misses and durable snapshots and uses atomic c
   process.env.MONGODB_URI = 'mongodb://127.0.0.1:27017/offline';
   t.mock.method(MongoClient.prototype, 'connect', async function () {
     assert.equal(this.options.maxPoolSize, 5);
+    assert.equal(this.options.serverSelectionTimeoutMS, 8_000);
+    assert.equal(this.options.socketTimeoutMS, 20_000);
+    assert.equal(this.options.maxIdleTimeMS, 60_000);
     return this;
   });
   t.mock.method(Db.prototype, 'command', async () => ({ ok: 1 }));
@@ -150,6 +153,8 @@ function interaction(extra = {}) {
   };
 }
 
+const adminInteraction = extra => interaction({ memberPermissions: new Set([P.Administrator]), ...extra });
+
 test('Poll and maximal giveaway modals serialize within Discord limits and drafts are single use', async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
@@ -158,7 +163,7 @@ test('Poll and maximal giveaway modals serialize within Discord limits and draft
   for (const name of ['Utility/poll', 'Fun/giveaway']) {
     const cmd = await command(name);
     assert.equal(supportsPrefixExecution(cmd), false);
-    const i = interaction({
+    const i = adminInteraction({
       options: {
         getChannel: () => maxId, getRole: () => maxId, getUser: () => maxId,
         getInteger: () => 1000, getBoolean: () => true, getString: k => k === 'style' ? 'both' : 'random',
@@ -193,7 +198,7 @@ test('Staff views and birthday defer privately and reject prefix execution', asy
   await db.set('moderation_cases_list_g', [{ caseId: 1, action: 'Test', createdAt: Date.now() }]);
   for (const name of ['Moderation/usernotes', 'Moderation/cases', 'Moderation/warnings', 'Core/birthday']) {
     const cmd = await command(name);
-    const i = interaction();
+    const i = name === 'Core/birthday' ? interaction() : adminInteraction();
     assert.equal(supportsPrefixExecution(cmd), false, name);
     await cmd.execute(i, {}, i.client);
     assert.equal(i.deferReply.mock.calls[0].arguments[0].flags, MessageFlags.Ephemeral, name);
@@ -209,7 +214,7 @@ test('Channel allowlist gates prefix and slash dispatch, including ordinary text
   const client = { db: store, commands, cooldowns: new Map() };
   await store.set('guild:g:config', { prefix: '?', leveling: { enabled: false } });
   const lock = await command('Moderation/channellock');
-  await lock.execute(interaction({
+  await lock.execute(adminInteraction({
     client, options: { getSubcommand: () => 'set', getChannel: () => ({ id: 'c' }), getString: () => '/Ping' },
   }));
   const message = { client, author: { id: 'a' }, guild: { id: 'g' }, channel: { id: 'c' }, delete: mock.fn(async () => {}) };
@@ -236,8 +241,8 @@ test('Unlock restores inherited and explicit prior SendMessages overwrites', asy
       permissionOverwrites: { edit, cache: new Map([['g', overwrite]]) },
     };
     const guild = { id: 'g', roles: { everyone: { id: 'g' } } };
-    await lock.execute(interaction({ guild, channel }), {}, { db });
-    await unlock.execute(interaction({ guild, channel }), {}, { db });
+    await lock.execute(adminInteraction({ guild, channel }), {}, { db });
+    await unlock.execute(adminInteraction({ guild, channel }), {}, { db });
     assert.deepEqual(edit.mock.calls.map(c => c.arguments[1].SendMessages), [false, previous]);
   }
 });
@@ -397,7 +402,7 @@ test('Say modal denies missing channel authority and suppresses mass mentions', 
     send, isTextBased: () => true,
     permissionsFor: () => ({ has: flags => canSend && flags !== P.MentionEveryone }),
   };
-  const current = () => interaction({
+  const current = () => adminInteraction({
     customId: 'say_modal:c', member: {}, guild: { members: { me: {} }, channels: { fetch: async () => channel } },
     fields: { getTextInputValue: name => name === 'content' ? '@everyone' : '' },
   });

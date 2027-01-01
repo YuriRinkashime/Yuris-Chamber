@@ -1,6 +1,8 @@
+import { choices, RANKS } from '../../config/valorant.js';
 import { ChannelType, InteractionContextType, SlashCommandBuilder } from 'discord.js';
 import {
   configureRankAutoSync,
+  configureRankRole,
   postRankHubPanel,
   riotOptions,
   withRiotAccount,
@@ -12,7 +14,7 @@ export default {
     .setDescription('Manage linked Riot IDs, Rank Hub panel, and auto-sync')
     .setContexts(InteractionContextType.Guild)
     .addSubcommand((s) =>
-      riotOptions(s.setName('link').setDescription('Save your public Riot ID for this server'), true),
+      riotOptions(s.setName('link').setDescription('Link your Riot ID and apply your current rank role'), true),
     )
     .addSubcommand((s) =>
       s.setName('sync').setDescription('Refresh your rank role once every 15 minutes'),
@@ -23,6 +25,10 @@ export default {
     .addSubcommand((s) =>
       s.setName('view').setDescription('See your saved Riot ID and rank'),
     )
+    .addSubcommand(s => s.setName('setrole').setDescription('Map a VALORANT tier to a server role (Manage Server)')
+      .addStringOption(o => o.setName('tier').setDescription('VALORANT tier').setRequired(true).addChoices(...choices(RANKS)))
+      .addRoleOption(o => o.setName('role').setDescription('Rank role').setRequired(true)))
+    .addSubcommand(s => s.setName('roles').setDescription('Show rank role mappings and name matches (Manage Server)'))
     .addSubcommand((s) =>
       s
         .setName('panel')
@@ -49,6 +55,7 @@ export default {
 
   execute(interaction) {
     const sub = interaction.options.getSubcommand();
+    if (sub === 'setrole' || sub === 'roles') return configureRankRole(interaction, sub);
     if (sub === 'panel') return postRankHubPanel(interaction);
     if (sub === 'autosync') return configureRankAutoSync(interaction);
     return withRiotAccount(interaction, sub);

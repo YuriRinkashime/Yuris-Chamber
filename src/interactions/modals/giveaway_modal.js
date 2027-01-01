@@ -1,3 +1,4 @@
+import { isServerAdmin } from '../../utils/permissionGuard.js';
 import {
   EmbedBuilder,
   ActionRowBuilder,
@@ -13,7 +14,7 @@ export default {
 
   async execute(interaction) {
     const draft = consumeDraft(interaction);
-    if (!draft || !interaction.memberPermissions?.has('ManageGuild')) {
+    if (!draft || !isServerAdmin(interaction)) {
       return interaction.reply({ content: 'Draft expired or permission missing. Run /giveaway again.', flags: MessageFlags.Ephemeral });
     }
     const { channelId, minLevel, ageRoleId, rankRoleId, extraRoleId, mentionRoleId, mentionUserId } = draft;

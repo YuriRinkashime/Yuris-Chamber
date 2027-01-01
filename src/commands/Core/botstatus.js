@@ -5,7 +5,7 @@ import {
   isMaintenanceModeRuntime,
   getMaintenanceMessage,
 } from '../../services/runtimeSettings.js';
-import { isOwner } from '../../config/bot.js';
+import { isCommandOwner as isOwner } from '../../config/bot.js';
 import {
   buildV2Payload,
   createContainer,
@@ -73,6 +73,7 @@ export function buildBotStatusPayload(client) {
 
 export default {
   data: new SlashCommandBuilder()
+    .setDefaultMemberPermissions(0n)
     .setName('botstatus')
     .setDescription('Owner-only: bot uptime and status'),
 

@@ -1,3 +1,4 @@
+import { isServerAdmin, denyAdmin } from '../../utils/permissionGuard.js';
 import {
   SlashCommandBuilder,
   PermissionFlagsBits,
@@ -10,12 +11,11 @@ import {
   calculateTotalXp,
   getLevelingConfig,
 } from '../../services/leveling/leveling.js';
-import { isOwner } from '../../config/bot.js';
 
 export default {
   data: new SlashCommandBuilder()
     .setName('setlevel')
-    .setDescription('Set a member level (owner / manage server)')
+    .setDescription('Set a member level (Admin)')
     .addUserOption((o) =>
       o.setName('user').setDescription('Member').setRequired(true),
     )
@@ -40,21 +40,12 @@ export default {
         .setDescription('Post in level-up channel? (default: true)')
         .setRequired(false),
     )
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
   category: 'core',
 
   async execute(interaction) {
-    const canManage = interaction.memberPermissions?.has(
-      PermissionFlagsBits.ManageGuild,
-    );
-    if (!isOwner(interaction.user.id) && !canManage) {
-      return interaction.reply({
-        content: 'You need **Manage Server** or owner access.',
-        flags: MessageFlags.Ephemeral,
-      });
-    }
-
+    if (!isServerAdmin(interaction)) return denyAdmin(interaction);
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     const user = interaction.options.getUser('user', true);

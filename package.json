@@ -1,6 +1,6 @@
 {
   "name": "yuris-chamber",
-  "version": "4.2.0",
+  "version": "4.2.1",
   "description": "Yuri's Chamber — Discord bot for BANORANT PH",
   "main": "src/app.js",
   "type": "module",

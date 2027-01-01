@@ -21,7 +21,7 @@ export const helpBackButton = {
                 await interaction.deferUpdate();
             }
 
-            const payload = await createInitialHelpMenu(client, { edit: true });
+            const payload = await createInitialHelpMenu(client, { edit: true, interaction });
             await interaction.editReply(payload);
         } catch (error) {
             if (error?.code === 40060 || error?.code === 10062) {
@@ -132,7 +132,7 @@ export const helpPaginationButton = {
                     break;
             }
 
-            const { components, flags } = await createAllCommandsMenu(nextPage, client, { edit: true });
+            const { components, flags } = await createAllCommandsMenu(nextPage, client, { edit: true, interaction });
             await interaction.editReply({ components, flags });
         } catch (error) {
             if (error?.code === 40060 || error?.code === 10062) {

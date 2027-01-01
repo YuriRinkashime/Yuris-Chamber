@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { countHumanListeners } from './djGuard.js';
 import { FilterManager, LavalinkManager, LavalinkNode, Player } from 'lavalink-client';
 import { z } from 'zod';
@@ -189,6 +190,14 @@ export function checkDaveReadiness(infoOrVersion) {
   };
 }
 
+function hasVoice(player) {
+  return Boolean(player.voice?.endpoint && player.voice?.sessionId && player.voice?.token);
+}
+
+function playerContext(player) {
+  return `guildId=${player?.guildId} nodeId=${player?.node?.id ?? player?.node?.options?.id ?? 'unknown'}`;
+}
+
 function isSearchFailure(result) {
   if (!result) return true;
   if (result.loadType === 'error' || result.loadType === 'empty') return true;
@@ -239,6 +248,12 @@ export class MusicManager {
     this.retired = new WeakSet();
     this.awaitingSession = new WeakSet();
     this.enqueueTasks = new WeakMap();
+    this.staleVoice = new WeakSet();
+    this.voiceSessions = new WeakMap();
+    this.initialJoin = new WeakSet();
+    this.resettingVoice = new WeakSet();
+    this.pendingVoiceServer = new WeakMap();
+    this.voiceUpdates = new WeakMap();
     this.reconnectTimers = new Map();
     this.reconnectAttempts = new Map();
     this.dnsFailures = new Map();
@@ -346,7 +361,33 @@ export class MusicManager {
   sendRawData(packet) {
     if (!this.lavalink?.initiated) return;
     try {
+      // lavalink-client drops server updates received before the session ID.
+      const player = this.getPlayer(packet?.d?.guild_id);
+      if (player && packet.t === 'VOICE_SERVER_UPDATE' && !player.voice?.sessionId) {
+        this.pendingVoiceServer.set(player, packet);
+        return;
+      }
       const maybePromise = this.lavalink.sendRawData(packet);
+      if (player && packet.t === 'VOICE_SERVER_UPDATE' && maybePromise?.then) {
+        // The client populates player.voice before the node acknowledges the
+        // PATCH. A rejected update must never count as a working handshake.
+        this.voiceUpdates.set(player, maybePromise);
+        maybePromise.then(() => {
+          if (this.voiceUpdates.get(player) === maybePromise) this.voiceUpdates.delete(player);
+        }, () => {
+          if (this.voiceUpdates.get(player) !== maybePromise) return;
+          this.voiceUpdates.delete(player);
+          this.staleVoice.add(player);
+        });
+      }
+      if (player && packet.t === 'VOICE_STATE_UPDATE' && packet.d.user_id === this.client.user.id
+          && packet.d.channel_id && this.pendingVoiceServer.has(player)) {
+        const pending = this.pendingVoiceServer.get(player);
+        this.pendingVoiceServer.delete(player);
+        Promise.resolve(maybePromise).then(() => {
+          if (this.isCurrent(player) && player.voice?.sessionId === packet.d.session_id) this.sendRawData(pending);
+        }).catch(() => {}); // original rejection is logged below
+      }
       if (maybePromise && typeof maybePromise.catch === 'function') {
         maybePromise.catch((error) => {
           logger.debug(`Lavalink sendRawData error: ${error?.message}`);
@@ -368,6 +409,7 @@ export class MusicManager {
         queueMicrotask(() => {
           const reconnect = this.awaitingSession.delete(node);
           if (!node.connected || this.shuttingDown) return;
+          if (reconnect) this.markNodeStale(node);
           if (reconnect && !payload.resumed) {
             this.restoreNodePlayers(node).catch(error => logger.warn('Player recovery failed:', error));
           }
@@ -386,7 +428,9 @@ export class MusicManager {
         if (node.sessionId && !this.awaitingSession.has(node)) this.onNodeReady(node);
       });
 
+      nm.on('reconnecting', node => this.markNodeStale(node));
       nm.on('disconnect', (node, reason) => {
+        this.markNodeStale(node);
         const nodeId = node?.id || node?.options?.id;
         if (this.shuttingDown) return;
         if (!this.dnsFailures.has(nodeId)) {
@@ -403,6 +447,7 @@ export class MusicManager {
       });
 
       nm.on('error', (node, error) => {
+        this.markNodeStale(node);
         const nodeId = node?.id || node?.options?.id;
         if (this.shuttingDown) return;
         this.recordFailure(node, error);
@@ -449,11 +494,14 @@ export class MusicManager {
       });
 
       this.lavalink.on('trackError', (player, track, payload) => {
-        logger.warn(`Track error in guild ${player?.guildId} (${track?.info?.title || 'unknown'}): ${payload?.exception?.message || payload?.error || 'unknown'}`);
+        logger.warn(`trackError ${playerContext(player)} reason=${payload?.exception?.message ?? payload?.error ?? payload?.message ?? 'unknown'}`);
       });
-
       this.lavalink.on('trackStuck', (player, track, payload) => {
-        logger.warn(`Track stuck in guild ${player?.guildId} (${track?.info?.title || 'unknown'}) threshold=${payload?.thresholdMs}ms`);
+        logger.warn(`trackStuck ${playerContext(player)} reason=${payload?.reason ?? 'threshold exceeded'} threshold=${payload?.thresholdMs}ms`);
+      });
+      this.lavalink.on('playerSocketClosed', (player, payload) => {
+        logger.warn(`playerSocketClosed ${playerContext(player)} code=${payload?.code} reason=${payload?.reason ?? 'unknown'}`);
+        if (player && [4006, 4014, 4017].includes(Number(payload?.code))) this.staleVoice.add(player);
       });
 
       listen('queueEnd', async player => {
@@ -472,21 +520,96 @@ export class MusicManager {
     }
   }
 
-  async restoreNodePlayers(node) {
-    // A fresh session has no remote player. Recover only guilds that could
-    // not migrate, leaving resumed sessions and migrated players alone.
+  markNodeStale(node) {
     for (const player of this.lavalink.players.values()) {
-      if (!this.isCurrent(player) || player.node !== node || !player.voice?.token) continue;
+      if (player.node === node) this.staleVoice.add(player);
+    }
+  }
+
+  needsVoiceReset(player) {
+    return this.staleVoice.has(player) || !hasVoice(player)
+      || (player.voice?.channelId && player.voice.channelId !== player.voiceChannelId)
+      || (this.voiceSessions.has(player) && this.voiceSessions.get(player) !== player.node?.sessionId);
+  }
+
+  // Serialize resets with queue submissions. A second request must observe the
+  // first request's current track and cannot consume another queue entry.
+  async runPlayerTask(player, operation) {
+    const previous = this.enqueueTasks.get(player) ?? Promise.resolve();
+    const task = previous.catch(() => {}).then(() => {
+      if (!this.isCurrent(player)) throw new Error('Playback ended during search.');
+      return operation();
+    });
+    this.enqueueTasks.set(player, task);
+    try {
+      return await task;
+    } finally {
+      if (this.enqueueTasks.get(player) === task) this.enqueueTasks.delete(player);
+    }
+  }
+
+  async waitForVoice(player, channelId) {
+    // connect() only sends the gateway request. Wait for both Discord packets.
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (!this.isCurrent(player) || this.awaitingSession.has(player.node)
+          || this.staleVoice.has(player) || player.voiceChannelId !== channelId) break;
+      if (!this.voiceUpdates.has(player) && hasVoice(player) && (!player.voice.channelId || player.voice.channelId === channelId)) {
+        this.voiceSessions.set(player, player.node?.sessionId);
+        return;
+      }
+      await delay(50);
+    }
+    throw new Error('Voice handshake failed. Please try /reconnect.');
+  }
+
+  async resetVoice(player) {
+    const channelId = player.voiceChannelId ?? player.options?.voiceChannelId;
+    if (!channelId || this.awaitingSession.has(player.node) || player.node?.connected === false) {
+      throw new Error('The voice channel or audio node is unavailable.');
+    }
+    const current = player.queue.current;
+    const paused = player.paused;
+    const position = current?.info?.isSeekable && player.position < current.info.duration ? player.position : 0;
+    this.resettingVoice.add(player);
+    this.initialJoin.delete(player);
+    try {
+      await player.disconnect();
+      await delay(350);
+      if (!this.isCurrent(player) || this.awaitingSession.has(player.node)) throw new Error('Playback ended during reconnect.');
+      this.pendingVoiceServer.delete(player);
+      this.voiceUpdates.delete(player);
+      this.staleVoice.delete(player);
+      player.voice = {};
+      if (player.options) player.options.voiceChannelId = channelId;
+      player.voiceChannelId = channelId;
+      await player.connect();
+      await this.waitForVoice(player, channelId);
+      if (current && player.queue.current === current) {
+        await player.play({ position, paused, voice: player.voice });
+        await player.filterManager?.applyPlayerFilters?.();
+      }
+    } catch (error) {
+      this.staleVoice.add(player);
+      throw error;
+    } finally {
+      this.resettingVoice.delete(player);
+    }
+  }
+
+  reconnectVoice(player, { force = true, idleOnly = false } = {}) {
+    return this.runPlayerTask(player, async () => {
+      if (idleOnly && (player.playing || player.paused || player.queue.current)) return false;
+      if (force || this.needsVoiceReset(player)) await this.resetVoice(player);
+      return true;
+    });
+  }
+
+  async restoreNodePlayers(node) {
+    for (const player of this.lavalink.players.values()) {
+      if (!this.isCurrent(player) || player.node !== node || !player.queue.current) continue;
       if (!node.connected || this.awaitingSession.has(node)) return;
       try {
-        const info = player.queue.current?.info;
-        if (!info) {
-          await node.updatePlayer({ guildId: player.guildId, playerOptions: { voice: player.voice } });
-          continue;
-        }
-        const position = info.isSeekable && player.position < info.duration ? player.position : 0;
-        await player.play({ position, paused: player.paused, voice: player.voice });
-        await player.filterManager.applyPlayerFilters();
+        await this.reconnectVoice(player, { force: false });
       } catch (error) {
         logger.warn(`Could not restore player ${player.guildId}: ${error.message}`);
       }
@@ -520,6 +643,7 @@ export class MusicManager {
   }
 
   async handleBotDisconnect(player, channelId) {
+    if (this.resettingVoice.has(player)) return;
     if (!this.isCurrent(player) || (player.voiceChannelId && player.voiceChannelId !== channelId)) return;
     this.cleanupPlayer(player, channelId);
     await player.destroy('Disconnected', false);
@@ -713,6 +837,7 @@ export class MusicManager {
 
     const guildConfig = await this.safeGetGuildConfig(guildId);
     let player = this.getPlayer(guildId);
+    if (player && this.resettingVoice.has(player)) await this.enqueueTasks.get(player);
     if (player && (player.voiceChannelId !== voiceChannelId || !this.isCurrent(player))) {
       throw new Error('Voice channel changed. Please try again.');
     }
@@ -730,37 +855,37 @@ export class MusicManager {
         selfMute: false,
         instaUpdateFiltersFix: true,
       });
+      this.initialJoin.add(player);
+      this.voiceSessions.set(player, node.sessionId);
       if (guildConfig) player.setData?.('autoplay', Boolean(guildConfig.autoplay));
+      await player.connect();
     } else if (textChannelId && player.textChannelId !== textChannelId) {
       player.textChannelId = textChannelId;
-    }
-
-    if (!player.connected) {
-      await player.connect();
     }
 
     return player;
   }
 
   async enqueue(player, tracks, guildConfig) {
-    // Two concurrent /play or /playlist requests must only start playback once.
-    const previous = this.enqueueTasks.get(player);
-    const task = (async () => {
-      if (previous) await previous.catch(() => {});
-      if (!this.isCurrent(player)) throw new Error('Playback ended during search.');
+    const started = await this.runPlayerTask(player, async () => {
       const wasIdle = !player.playing && !player.paused && !player.queue.current;
+      if (wasIdle) {
+        const joining = this.initialJoin.delete(player);
+        if (!this.staleVoice.has(player) && ((joining && !hasVoice(player)) || this.voiceUpdates.has(player))) {
+          await this.waitForVoice(player, player.voiceChannelId).catch(() => this.staleVoice.add(player));
+          if (!this.isCurrent(player)) throw new Error('Playback ended during voice connection.');
+        }
+        if (this.needsVoiceReset(player)) await this.resetVoice(player);
+      }
       await player.queue.add(tracks);
-      if (wasIdle && this.isCurrent(player)) await player.play();
+      if (wasIdle && this.isCurrent(player)) {
+        this.voiceSessions.set(player, player.node?.sessionId);
+        await player.play();
+      }
       return wasIdle;
-    })();
-    this.enqueueTasks.set(player, task);
-    try {
-      const started = await task;
-      if (!started && this.isCurrent(player)) await this.panels.refresh(this.client, player, guildConfig);
-      return started;
-    } finally {
-      if (this.enqueueTasks.get(player) === task) this.enqueueTasks.delete(player);
-    }
+    });
+    if (!started && this.isCurrent(player)) await this.panels.refresh(this.client, player, guildConfig);
+    return started;
   }
 
   /**
@@ -871,7 +996,18 @@ export class MusicManager {
       for (const { guildId, stay247, config } of entries) {
         if (this.shuttingDown) break;
         const existing = this.getPlayer(guildId);
-        if (existing?.connected) continue;
+        if (existing) {
+          if (this.isCurrent(existing) && this.needsVoiceReset(existing) && existing.node?.connected
+              && !this.awaitingSession.has(existing.node)) {
+            try {
+              await this.reconnectVoice(existing, { force: false });
+              restored++;
+            } catch (error) {
+              logger.warn(`24/7 reconnect failed ${playerContext(existing)}: ${error.message}`);
+            }
+          }
+          continue;
+        }
 
         const guild = this.client.guilds?.cache?.get?.(guildId);
         if (!guild) continue;
@@ -902,7 +1038,7 @@ export class MusicManager {
         try {
           const [node] = this.getHealthyNodes();
           if (!node || this.shuttingDown) break;
-          const player = existing || this.lavalink.createPlayer({
+          const player = this.lavalink.createPlayer({
             node,
             guildId,
             voiceChannelId: stay247.voiceChannelId,
@@ -913,6 +1049,7 @@ export class MusicManager {
             instaUpdateFiltersFix: true,
           });
           player.setData?.('autoplay', Boolean(config.autoplay));
+          this.voiceSessions.set(player, node.sessionId);
           await player.connect();
           restored += 1;
         } catch (error) {

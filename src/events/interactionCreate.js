@@ -18,7 +18,7 @@ import { enforceAbuseProtection, formatCooldownDuration } from '../utils/abusePr
 import { isCommandEnabledInConfig, isProtectedCommand } from '../services/commandAccessService.js';
 import { resolveSlashAccessKey } from '../utils/messageAdapter.js';
 import { ResponseCoordinator } from '../utils/responseCoordinator.js';
-import { enforceDefaultCommandPermissions } from '../utils/permissionGuard.js';
+import { canRunCommand, enforceDefaultCommandPermissions } from '../utils/permissionGuard.js';
 import { getMaintenanceMessage } from '../services/runtimeSettings.js';
 
 const PRIVATE_DEFER = new Set([
@@ -53,7 +53,7 @@ async function dispatchAutocomplete(interaction, client) {
   try {
     const command = client.commands.get(interaction.commandName);
     const remaining = 2400 - Math.max(0, Date.now() - (interaction.createdTimestamp ?? Date.now()));
-    if (remaining > 0 && command?.autocomplete && (!isMaintenanceMode() || isOwner(interaction.user?.id))) {
+    if (remaining > 0 && command?.autocomplete && canRunCommand(interaction, command) && (!isMaintenanceMode() || isOwner(interaction.user?.id))) {
       choices = await Promise.race([
         command.autocomplete(interaction, client),
         new Promise(resolve => { timer = setTimeout(() => resolve([]), remaining); }),
@@ -164,6 +164,8 @@ export default {
               );
             }
 
+            if (!await enforceDefaultCommandPermissions(interaction, command)) return;
+
             // Enforce channel rules before any deferReply() (especially public Music defers)
             // so blocked commands always get a clean ephemeral redirect with no public "thinking..." flash.
             if (interaction.guild && !isProtectedCommand(interaction.commandName)) {
@@ -265,14 +267,6 @@ export default {
                   ),
                 );
               }
-            }
-
-            const permissionAllowed =
-              await enforceDefaultCommandPermissions(interaction, command, {
-                source: 'interactionCreate',
-                guildConfig });
-            if (!permissionAllowed) {
-              return;
             }
 
             await command.execute(interaction, guildConfig, client);

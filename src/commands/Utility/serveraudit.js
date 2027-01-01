@@ -1,9 +1,10 @@
-import { InteractionContextType, MessageFlags, SlashCommandBuilder } from 'discord.js';
+import { InteractionContextType, PermissionFlagsBits, MessageFlags, SlashCommandBuilder } from 'discord.js';
 import { canAudit, checkServer, scaffoldPreview } from '../../services/serverAudit.js';
 import { getGuildConfig } from '../../services/config/guildConfig.js';
 
 export default {
   data: new SlashCommandBuilder().setName('serveraudit').setDescription('Review BANORANT PH server setup privately')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
     .setContexts(InteractionContextType.Guild)
     .addSubcommand(s => s.setName('check').setDescription('Check roles, permissions, AutoMod and channel settings'))
     .addSubcommand(s => s.setName('scaffold').setDescription('Preview missing recommended channels before creating them')),

@@ -1,20 +1,15 @@
+import { isServerAdmin, denyAdmin } from '../../utils/permissionGuard.js';
 import { prepareMusicCommand } from '../../music/helpers.js';
 import { EmbedBuilder, InteractionContextType, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
-import { getColor, isOwner } from '../../config/bot.js';
+import { getColor } from '../../config/bot.js';
 import { getGuildMusicConfig, updateGuildMusicConfig } from '../../music/musicState.js';
-
-function canConfigureDj(interaction) {
-  if (isOwner(interaction.user?.id)) return true;
-  const perms = interaction.member?.permissions;
-  if (!perms || typeof perms.has !== 'function') return false;
-  return perms.has(PermissionFlagsBits.Administrator) || perms.has(PermissionFlagsBits.ManageGuild);
-}
 
 export default {
   slashOnly: true,
   data: new SlashCommandBuilder()
     .setName('dj')
     .setDescription('Configure or view the server DJ role and music settings')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
     .setContexts(InteractionContextType.Guild)
     .addSubcommand((sub) => sub
       .setName('role')
@@ -31,6 +26,7 @@ export default {
       .setDescription('View current DJ role and server music settings')),
 
   async execute(interaction) {
+    if (!isServerAdmin(interaction)) return denyAdmin(interaction);
     if (!await prepareMusicCommand(interaction)) return;
     const sub = interaction.options.getSubcommand(true);
 
@@ -53,12 +49,6 @@ export default {
           { name: 'VC Status', value: config.vcStatusEnabled ? 'Enabled' : 'Disabled', inline: true },
         );
       return interaction.editReply({ embeds: [embed] });
-    }
-
-    if (!canConfigureDj(interaction)) {
-      return interaction.editReply({
-        content: 'You need **Manage Server** permission to configure the DJ role.',
-      });
     }
 
     if (sub === 'role') {

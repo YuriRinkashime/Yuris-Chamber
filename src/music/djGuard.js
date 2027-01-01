@@ -1,5 +1,5 @@
 import { PermissionFlagsBits } from 'discord.js';
-import { isOwner } from '../config/bot.js';
+import { isCommandOwner } from '../config/bot.js';
 
 const REQUESTER_ALLOWED_ACTIONS = new Set(['skip', 'pause', 'resume', 'toggle']);
 
@@ -65,7 +65,8 @@ function extractRequesterId(track) {
  * - When `requireVoiceChannel` is true, the caller must be in a voice channel.
  * - When the bot already has an active player in a voice channel, the caller
  *   MUST be in the same voice channel.
- * - When `requireDj` is true, allow if:
+ * - Queueing via /play is open. Reconnecting during playback requires DJ or staff.
+ * - For other actions when `requireDj` is true, allow if:
  *   1. Bot owner
  *   2. ManageGuild or Administrator permission
  *   3. Holds the guild's configured DJ role
@@ -84,7 +85,7 @@ export function evaluateMusicAccess({
   const actorId = String(userId || member?.id || member?.user?.id || '');
   const memberVoiceChannel = member?.voice?.channel ?? null;
   const memberVoiceChannelId = member?.voice?.channelId ?? memberVoiceChannel?.id ?? null;
-  const botVoiceChannelId = player?.voiceChannelId ?? null;
+  const botVoiceChannelId = player?.voiceChannelId ?? player?.options?.voiceChannelId ?? null;
 
   if (requireVoiceChannel) {
     if (!memberVoiceChannelId) {
@@ -104,11 +105,11 @@ export function evaluateMusicAccess({
     }
   }
 
-  if (!requireDj) {
+  if (action === 'play' || !requireDj) {
     return { allowed: true, code: 'OPEN', by: 'open' };
   }
 
-  if (isOwner(actorId)) {
+  if (isCommandOwner(actorId)) {
     return { allowed: true, code: 'ALLOWED', by: 'owner' };
   }
 
@@ -122,6 +123,13 @@ export function evaluateMusicAccess({
   const djRoleId = guildMusicConfig?.djRoleId ?? null;
   if (djRoleId && hasMemberRole(member, djRoleId)) {
     return { allowed: true, code: 'ALLOWED', by: 'dj_role' };
+  }
+
+  if (action === 'reconnect') {
+    if (!player?.playing && !player?.paused && !player?.queue?.current) {
+      return { allowed: true, code: 'ALLOWED', by: 'idle' };
+    }
+    return { allowed: false, code: 'DJ_REQUIRED', reason: 'Only a DJ or server manager can reconnect during playback.' };
   }
 
   const humanCount = countHumanListeners(memberVoiceChannel);

@@ -1,3 +1,4 @@
+import { isServerAdmin, denyAdmin } from '../../utils/permissionGuard.js';
 import { SlashCommandBuilder, PermissionFlagsBits, MessageFlags } from 'discord.js';
 import { createEmbed, successEmbed, infoEmbed, warningEmbed } from '../../utils/embeds.js';
 import { logger } from '../../utils/logger.js';
@@ -80,10 +81,11 @@ export default {
                         .setRequired(true)
                 )
         )
-        .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages),
+        .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
     category: "moderation",
 
     async execute(interaction, config, client) {
+        if (!isServerAdmin(interaction)) return denyAdmin(interaction);
         if (!await InteractionHelper.safeDefer(interaction, { flags: MessageFlags.Ephemeral })) return;
         const subcommand = interaction.options.getSubcommand();
         const targetUser = interaction.options.getUser("target");

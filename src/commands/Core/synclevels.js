@@ -2,10 +2,11 @@ import { SlashCommandBuilder, MessageFlags, EmbedBuilder } from 'discord.js';
 import { reconcileLevelRoles } from '../../services/leveling/levelRoleSyncService.js';
 import { getUserLevelData } from '../../services/leveling/leveling.js';
 import { getUserLevelPrefix } from '../../utils/database/keys.js';
-import { isOwner } from '../../config/bot.js';
+import { isCommandOwner as isOwner } from '../../config/bot.js';
 
 export default {
   data: new SlashCommandBuilder()
+    .setDefaultMemberPermissions(0n)
     .setName('synclevels')
     .setDescription('Owner — reload levels from MongoDB and re-apply Discord roles')
     .addUserOption((o) =>

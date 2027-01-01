@@ -72,6 +72,7 @@ export default {
       guildId,
       channelId,
       leader: user.id,
+      voiceChannelId: interaction.member?.voice?.channelId ?? interaction.member?.voice?.channel?.id,
       members: [user.id],
       capacity: slots + 1,
       mode,

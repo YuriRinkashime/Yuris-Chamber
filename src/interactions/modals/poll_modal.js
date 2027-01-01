@@ -1,3 +1,4 @@
+import { isServerAdmin, denyAdmin } from '../../utils/permissionGuard.js';
 import { MessageFlags } from 'discord.js';
 import { randomBytes } from 'crypto';
 import {
@@ -49,6 +50,7 @@ export default {
   name: 'poll_modal',
 
   async execute(interaction) {
+    if (!isServerAdmin(interaction)) return denyAdmin(interaction);
     // customId: poll_modal:channelId|showCounts|style|tie  OR poll_modal:channelId
     const parts = interaction.customId.split(':');
     const meta = (parts[1] || '').split('|');

@@ -353,7 +353,7 @@ test('Sprint 4C | all 7 upgraded panels serialize cleanly with V2 limits, accent
     user: { username: 'Yuri', displayAvatarURL: () => 'https://cdn.discordapp.com/avatars/1/abc.png' },
   };
   await loadCommands(helpClient);
-  assert.equal(helpClient.commands.size, 64);
+  assert.equal(helpClient.commands.size, 65);
   helpClient.application = {
     commands: { fetch: async () => [...helpClient.commands.keys()].map((name) => ({ name, id: '123456789012345678' })) },
   };
@@ -643,6 +643,7 @@ test('Sprint 4C | interactions.js + interactionCreate.js route Music, LFG, Help,
     guild,
     guildId: guild.id,
     user: { id: 'admin-1', tag: 'Admin#0001' },
+    memberPermissions: new PermissionsBitField([P.Administrator]),
     options: { getSubcommand: () => 'post', getChannel: () => verifyChannel },
     reply: async (p) => p,
   });
@@ -733,7 +734,7 @@ test('Only visibility is deferred and help closes with a pure V2 edit after five
   assertStrictV2Payload(edits.shift(), { edit: true });
   i.deferred = i.replied = false;
   await helpCommand.execute(i, null, {});
-  assert.deepEqual(i.options, {});
+  assert.deepEqual(i.options, { flags: MessageFlags.Ephemeral });
   t.mock.timers.tick(300000);
   assert.equal(edits.length, 2);
   for (const payload of edits) assertStrictV2Payload(payload, { edit: true });

@@ -520,7 +520,7 @@ test('Audit recognizes a posted verification panel, bot owner access and unavail
   const { client, interaction, guild } = fixture();
   const channel = { id: 'verify', send: async () => ({ id: 'panel' }), permissionsFor: () => perms(P.Administrator) };
   guild.channels.cache.set(channel.id, channel);
-  await verify.execute(interaction('post', { channel }));
+  await verify.execute(interaction('post', { channel }, perms(P.Administrator)));
   const check = interaction('check');
   process.env.OWNER_IDS = check.user.id;
   t.after(() => { delete process.env.OWNER_IDS; });

@@ -1,3 +1,4 @@
+import { isServerAdmin, denyAdmin } from '../../utils/permissionGuard.js';
 import {
   SlashCommandBuilder,
   PermissionFlagsBits,
@@ -139,6 +140,7 @@ export default {
   category: 'verification',
 
   async execute(interaction) {
+    if (!isServerAdmin(interaction)) return denyAdmin(interaction);
     const sub = interaction.options.getSubcommand();
     const client = interaction.client;
     const guildId = interaction.guildId;

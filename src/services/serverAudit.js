@@ -1,12 +1,12 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, PermissionFlagsBits as P } from 'discord.js';
-import { isOwner } from '../config/bot.js';
+import { isServerAdmin } from '../utils/permissionGuard.js';
 import { RANKS } from '../config/valorant.js';
 import { getJoinToCreateConfigKey } from '../utils/database/keys.js';
 import { Mutex } from '../utils/mutex.js';
 import { resolveLogChannel } from './loggingService.js';
-import { canManageRank } from './rankLinkService.js';
+import { ACTIVITY, canManageRank, getRankRoles, resolveRankRole } from './rankRoles.js';
 
-export const canAudit = i => i.guildId && (isOwner(i.user.id) || i.memberPermissions.has(P.Administrator));
+export const canAudit = i => i.guildId && isServerAdmin(i);
 
 export async function checkServer({ guild, client }, config) {
   const me = guild.members.me;
@@ -39,7 +39,11 @@ export async function checkServer({ guild, client }, config) {
     return [name, matches[0], matches.length > 1];
   };
   hierarchy('Verified', [byName('Verified')]);
-  hierarchy('VALORANT roles', [...RANKS, "Doesn't Play Valo"].map(byName), true);
+  const mappings = await getRankRoles(client, guild.id);
+  hierarchy('VALORANT roles', [...RANKS, ACTIVITY].map(name => {
+    const { role, missing } = resolveRankRole(guild, mappings, name);
+    return [name, role, !role && !missing];
+  }), true);
   hierarchy('Level rewards', Object.entries(config.leveling?.roleRewards ?? {})
     .map(([level, id]) => [`Level ${level}`, roles.get(id)]));
   hierarchy('Birthday role', config.birthdayRoleId ? [['Birthday', roles.get(config.birthdayRoleId)]] : []);
