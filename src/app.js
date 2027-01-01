@@ -1,6 +1,6 @@
 import { Client, Collection, Events, Options, GatewayIntentBits, Partials } from 'discord.js';
 import cron from 'node-cron';
-import { stopTaskTimers } from './utils/taskTimers.js';
+import { stopTaskTimers, trackTask } from './utils/taskTimers.js';
 import { stopTempVcTimers } from './services/tempVcService.js';
 import { ExpiringMap } from './utils/expiringMap.js';
 import config from './config/application.js';
@@ -123,13 +123,7 @@ export default class YurisChamber extends Client {
       const run = runSafeTask(name, () => task(this));
       this.jobs.push(cron.schedule(schedule, async () => {
         if (this.stopping) return;
-        const pending = run();
-        this.activeJobs.add(pending);
-        try {
-          await pending;
-        } finally {
-          this.activeJobs.delete(pending);
-        }
+        return trackTask(this, run());
       }, { noOverlap: true }));
     }
   }

@@ -21,6 +21,7 @@ const { default: Bot } = await import('../src/app.js');
 const { MusicManager } = await import('../src/music/musicManager.js');
 const { loadCommands } = await import('../src/handlers/loaders/commandLoader.js');
 const { default: loadInteractions } = await import('../src/handlers/loaders/interactions.js');
+const { default: loadEvents } = await import('../src/handlers/loaders/events.js');
 const { default: dispatcher } = await import('../src/events/interactionCreate.js');
 const { evaluateChannelRule } = await import('../src/services/channelRules.js');
 const registry = { buttons: new Map(), selectMenus: new Map(), modals: new Map() };
@@ -108,6 +109,69 @@ test('5A | SIGINT cancels timers and drains work before Discord and MongoDB clos
   job.resolve();
   await stopped;
   assert.deepEqual(order, ['cron', 'music', 'discord', 'mongo', 0]);
+});
+
+test('SIGINT drains in-flight event handlers and fired timers before teardown', async t => {
+  const order = [];
+  const bot = new Bot({ exit: () => order.push('exit') });
+  await loadEvents(bot);
+  const event = deferred();
+  const timer = deferred();
+  bot.db = { get: () => event.promise, close: () => order.push('mongo') };
+  bot.destroy = () => order.push('discord');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  scheduleTask(bot, () => timer.promise, 5);
+  t.mock.timers.tick(5);
+  const member = { client: bot, user: {}, guild: { id: 'g' } };
+  bot.emit('guildMemberAdd', member);
+  const stopped = bot.shutdown('SIGINT');
+  await flush();
+  assert.deepEqual(order, []);
+  event.resolve(null);
+  await flush();
+  assert.equal(bot.activeJobs.size, 1);
+  assert.deepEqual(order, []);
+  timer.resolve();
+  await stopped;
+  assert.deepEqual(order, ['discord', 'mongo', 'exit']);
+});
+
+test('owner shutdown releases its event before waiting on active jobs', async t => {
+  const previous = process.env.OWNER_IDS;
+  process.env.OWNER_IDS = 'owner';
+  t.after(() => {
+    if (previous === undefined) delete process.env.OWNER_IDS;
+    else process.env.OWNER_IDS = previous;
+  });
+  const bot = new Bot({ exit: t.mock.fn() });
+  bot.db = { close: t.mock.fn() };
+  bot.destroy = t.mock.fn();
+  await loadEvents(bot);
+  bot.commands = commands;
+  bot.emit('interactionCreate', interaction(bot, {
+    commandName: 'owner', user: { id: 'owner' }, isChatInputCommand: () => true,
+    options: { getSubcommand: () => 'shutdown' },
+  }));
+  await flush();
+  assert.equal(bot.exit.mock.callCount(), 1);
+  assert.equal(bot.activeJobs.size, 0);
+});
+
+test('admin configuration commands defer privately before loading guild settings', async () => {
+  for (const [commandName, sub] of [['logging', 'status'], ['levelrewards', 'list']]) {
+    const calls = [];
+    const client = { commands, cooldowns: new Map(), db: { get: async () => { calls.push('read'); return null; } } };
+    const permissions = { has: bit => bit === PermissionFlagsBits.Administrator };
+    const i = interaction(client, {
+      commandName, guild: { id: 'guild' }, member: { permissions }, memberPermissions: permissions,
+      isChatInputCommand: () => true, options: { getSubcommandGroup: () => null, getSubcommand: () => sub },
+      async deferReply({ flags }) { calls.push(flags); this.deferred = true; },
+    });
+    await dispatcher.execute(i, client);
+    assert.deepEqual(calls.slice(0, 2), [MessageFlags.Ephemeral, 'read']);
+    assert.equal(calls.filter(x => x === MessageFlags.Ephemeral).length, 1);
+    card(i.response);
+  }
 });
 
 test('5A | transient get and list retry once after 250 ms, failures stay failures and close drains reads', async t => {

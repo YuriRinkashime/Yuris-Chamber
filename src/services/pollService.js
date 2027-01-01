@@ -1,4 +1,5 @@
 import { Mutex } from '../utils/mutex.js';
+import { trackTask } from '../utils/taskTimers.js';
 import { isServerAdmin } from '../utils/permissionGuard.js';
 import { getBotOwners } from '../config/bot.js';
 import {
@@ -276,7 +277,7 @@ async function updateCard(client, poll, { note = null }) {
             try {
               await msg.edit(buildOwnerPollV2Payload(poll, { note, edit: true }));
             } catch (error) {
-              if (!isLegacyV2EditError(error)) throw error;
+              if (!isLegacyV2EditError(error, msg)) throw error;
               await msg.edit({
                 embeds: [buildOwnerPollCard(poll, { note })],
                 components: buildOwnerControlButtons(poll),
@@ -527,7 +528,7 @@ async function editPollMessageSafe(msg, poll, { final = false } = {}) {
   try {
     return await msg.edit(buildPollMessagePayload(poll, { final, edit: true }));
   } catch (error) {
-    if (!isLegacyV2EditError(error)) throw error;
+    if (!isLegacyV2EditError(error, msg)) throw error;
     return msg.edit(buildLegacyPollMessagePayload(poll, { final }));
   }
 }
@@ -721,7 +722,7 @@ export function votePoll(client, pollId, optionId, interaction) {
       return current;
     });
     if (!poll) return error;
-    upsertOwnerPollCard(client, poll).catch(() => {});
+    if (!client.stopping) trackTask(client, upsertOwnerPollCard(client, poll)).catch(() => {});
     try {
       if (isLegacyV2Message(interaction.message)) {
         await interaction.editReply(buildLegacyPollMessagePayload(poll));
@@ -729,7 +730,7 @@ export function votePoll(client, pollId, optionId, interaction) {
         try {
           await interaction.editReply(buildPollMessagePayload(poll, { edit: true }));
         } catch (v2Error) {
-          if (!isLegacyV2EditError(v2Error)) throw v2Error;
+          if (!isLegacyV2EditError(v2Error, interaction.message)) throw v2Error;
           await interaction.editReply(buildLegacyPollMessagePayload(poll));
         }
       }

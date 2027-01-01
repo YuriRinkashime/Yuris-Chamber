@@ -6,7 +6,7 @@ import {
 } from 'discord.js';
 import {
   getLevelingConfig,
-  saveLevelingConfig,
+  updateLevelRewards,
 } from '../../services/leveling/leveling.js';
 import { denyAdmin, isServerAdmin } from '../../utils/permissionGuard.js';
 import {
@@ -136,9 +136,9 @@ export default {
         );
       }
 
-      const config = await getLevelingConfig(client, guildId);
-      config.roleRewards = { ...(config.roleRewards || {}), [String(level)]: role.id };
-      await saveLevelingConfig(client, guildId, config);
+      await updateLevelRewards(client, guildId, rewards => {
+        rewards[String(level)] = role.id;
+      });
 
       const container = createContainer({
         accentColor: 'success',
@@ -155,10 +155,14 @@ export default {
 
     if (sub === 'remove') {
       const level = interaction.options.getInteger('level', true);
-      const config = await getLevelingConfig(client, guildId);
-      const rewards = { ...(config.roleRewards || {}) };
       const key = String(level);
-      if (!Object.prototype.hasOwnProperty.call(rewards, key)) {
+      let removedRoleId;
+      const saved = await updateLevelRewards(client, guildId, rewards => {
+        if (!Object.hasOwn(rewards, key)) return false;
+        removedRoleId = rewards[key];
+        delete rewards[key];
+      });
+      if (!saved) {
         const missing = createContainer({
           accentColor: 'warning',
           components: [
@@ -171,11 +175,6 @@ export default {
         });
         return interaction.editReply(buildV2Payload(missing, { edit: true, allowedMentions: { parse: [] } }));
       }
-
-      const removedRoleId = rewards[key];
-      delete rewards[key];
-      config.roleRewards = rewards;
-      await saveLevelingConfig(client, guildId, config);
 
       const container = createContainer({
         accentColor: 'success',

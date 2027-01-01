@@ -1,3 +1,4 @@
+import { MediaGalleryBuilder } from 'discord.js';
 import { canManageServer } from '../utils/permissionGuard.js';
 import { getCrosshairKey } from '../utils/database/keys.js';
 import { getValorantApi } from './valorantApi.js';
@@ -62,7 +63,12 @@ export function buildCrosshairGetPayload(scope, entry, files = null) {
     ],
   });
 
-  return buildV2Payload(container, {
+  const components = [container];
+  if (files?.length) {
+    components.push(new MediaGalleryBuilder().addItems(item =>
+      item.setURL(`attachment://${files[0].name}`).setDescription('Crosshair preview')));
+  }
+  return buildV2Payload(components, {
     edit: true,
     allowedMentions: { parse: [] },
     files: files && files.length ? files : undefined,

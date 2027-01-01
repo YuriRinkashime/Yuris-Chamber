@@ -1,6 +1,6 @@
 import { MessageFlags } from 'discord.js';
 import { getUserLevelData } from '../../../services/leveling/leveling.js';
-import { buildGiveawayCardPayload } from '../../../services/giveawayService.js';
+import { refreshGiveawayEntries } from '../../../services/giveawayService.js';
 import { isLegacyV2Message } from '../../../utils/componentsV2.js';
 
 export default {
@@ -67,9 +67,7 @@ export default {
     });
 
     if (result && interaction.message && typeof interaction.message.edit === 'function' && !isLegacyV2Message(interaction.message)) {
-      await interaction.message
-        .edit(buildGiveawayCardPayload(result, { edit: true }))
-        .catch(() => {});
+      await refreshGiveawayEntries(client, key, interaction.message).catch(() => {});
     }
 
     return interaction.editReply({

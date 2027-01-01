@@ -1,4 +1,4 @@
-import { InteractionContextType, MessageFlags, SlashCommandBuilder } from 'discord.js';
+import { InteractionContextType, MediaGalleryBuilder, MessageFlags, SlashCommandBuilder } from 'discord.js';
 import { crosshairAction, crosshairChoices } from '../../services/crosshairService.js';
 
 const scope = o => o.setName('scope').setDescription('Library (defaults to personal)')
@@ -25,6 +25,7 @@ export default {
         return await i.editReply({ ...payload, files });
       } catch (error) {
         if (![40005, 50013, 50035].includes(error.code)) throw error;
+        payload.components = payload.components.filter(component => !(component instanceof MediaGalleryBuilder));
       }
     }
     return i.editReply(payload);

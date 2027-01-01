@@ -398,17 +398,13 @@ export async function setLogChannel(client, guildId, destination, channelId) {
   }
 
   try {
-    const config = await getGuildConfig(client, guildId);
-    const logging = {
-      ...config.logging,
-      channels: { ...(config.logging?.channels || {}), [destination]: channelId },
-    };
-
-    if (channelId) {
-      logging.enabled = true;
-    }
-
-    await updateGuildConfig(client, guildId, { logging });
+    await updateGuildConfig(client, guildId, ({ logging }) => ({
+      logging: {
+        ...logging,
+        enabled: channelId ? true : logging.enabled,
+        channels: { ...logging.channels, [destination]: channelId },
+      },
+    }));
     return true;
   } catch (error) {
     logger.error('Error setting log channel:', error);
@@ -423,9 +419,7 @@ export async function setLoggingChannel(client, guildId, channelId) {
 
 export async function setLoggingEnabled(client, guildId, enabled) {
   try {
-    const config = await getGuildConfig(client, guildId);
-    const logging = { ...config.logging, enabled };
-    await updateGuildConfig(client, guildId, { logging });
+    await updateGuildConfig(client, guildId, ({ logging }) => ({ logging: { ...logging, enabled } }));
     return true;
   } catch (error) {
     logger.error('Error setting logging enabled:', error);

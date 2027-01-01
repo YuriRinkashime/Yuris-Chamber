@@ -41,7 +41,9 @@ export default {
     const action = options.getSubcommand();
     if (action === 'shutdown') {
       await reply('Shutting down gracefully.');
-      return client.shutdown('OWNER');
+      // Shutdown drains this event too. Let the handler finish independently.
+      void client.shutdown('OWNER');
+      return;
     }
 
     if (action === 'nodes') {

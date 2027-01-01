@@ -2,6 +2,7 @@
 
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import { logger } from '../utils/logger.js';
+import { Mutex } from '../utils/mutex.js';
 import { YurisChamberError, ErrorTypes } from '../utils/errorHandler.js';
 import { getColor, botConfig } from '../config/bot.js';
 import { getEndedGiveaways, unwrapReplitData } from '../utils/database.js';
@@ -439,7 +440,16 @@ function updateRecord(client, key, messageId, transform) {
 
 export function endSimpleGiveaway(client, giveawayId, scheduled = false) {
   const key = giveawayId.startsWith('giveaway:') ? giveawayId : 'giveaway:' + giveawayId;
-  return closeGiveaway(client, key, null, scheduled);
+  return Mutex.runExclusive(key, () => closeGiveaway(client, key, null, scheduled));
+}
+
+export function refreshGiveawayEntries(client, key, message) {
+  // A queued entry edit must never restore the Enter button after closure.
+  return Mutex.runExclusive(key, async () => {
+    const current = await client.db.get(key);
+    if (!current || current.ended || current.isEnded || current.paused) return;
+    await message.edit(buildGiveawayCardPayload(current, { edit: true }));
+  });
 }
 
 async function closeGiveaway(client, key, messageId, scheduled, endedBy = null) {
@@ -470,7 +480,7 @@ async function closeGiveaway(client, key, messageId, scheduled, endedBy = null) 
         try {
           await message.edit(buildGiveawayCardPayload(record, { ended: true, edit: true }));
         } catch (v2Error) {
-          if (!isLegacyV2EditError(v2Error)) throw v2Error;
+          if (!isLegacyV2EditError(v2Error, message)) throw v2Error;
           await message.edit(buildLegacyEndedGiveawayPayload(record));
         }
       }

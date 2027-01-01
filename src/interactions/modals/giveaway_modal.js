@@ -96,7 +96,7 @@ export default {
     const wait = endsAt - Date.now();
     if (wait <= 2_147_483_647) {
       scheduleTask(client, () => {
-        endSimpleGiveaway(client, giveawayId, true)
+        return endSimpleGiveaway(client, giveawayId, true)
           .catch(error => logger.warn('Giveaway timer failed', { code: error.code }));
       }, Math.max(0, wait));
     }

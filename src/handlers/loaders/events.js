@@ -3,6 +3,7 @@ import { join } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { dirname } from 'path';
 import { logger } from '../../utils/logger.js';
+import { trackTask } from '../../utils/taskTimers.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -26,7 +27,7 @@ export default async function loadEvents(client) {
             const safeExecute = async (...args) => {
                 if (client.stopping) return;
                 try {
-                    await event.execute(...args, client);
+                    await trackTask(client, event.execute(...args, client));
                 } catch (error) {
                     logger.error(`Error executing event ${event.name}:`, error);
                 }

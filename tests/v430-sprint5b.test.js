@@ -31,6 +31,7 @@ import { createInitialHelpMenu } from '../src/commands/Core/help.js';
 import { createAllCommandsMenu } from '../src/handlers/help/helpSelectMenus.js';
 import { addXp } from '../src/services/leveling/xpSystem.js';
 import { getLevelingConfig } from '../src/services/leveling/leveling.js';
+import { reconcileLevelRoles } from '../src/services/leveling/levelRoleSyncService.js';
 import * as polls from '../src/services/pollService.js';
 import {
   buildGiveawayCardPayload,
@@ -314,6 +315,42 @@ test('5B | /logging, /levelrewards, and /birthday role persist, enforce admin & 
   assert.match(auditReport.content, /\*\*PASS\*\* · Birthday role/);
   assert.match(auditReport.content, /\*\*PASS\*\* · Logging · audit <#ch-audit>/);
   assert.match(auditReport.content, /\*\*PASS\*\* · Logging · reports <#ch-reports>/);
+
+  // Simultaneous saves must merge into one guild document, including nested keys.
+  await db.delete('guild:' + guild.id + ':config');
+  await Promise.all([
+    runAdmin('logging', 'set', { type: 'audit', channel: auditChan }),
+    runAdmin('logging', 'set', { type: 'reports', channel: reportsChan }),
+    runAdmin('levelrewards', 'set', { level: 5, role: lvl5Role }),
+    runAdmin('levelrewards', 'set', { level: 10, role: lvl10Role }),
+    runAdmin('birthday', 'role', { role: bdayRole }),
+  ]);
+  const stored = await db.get('guild:' + guild.id + ':config');
+  assert.deepEqual(stored.logging.channels, { audit: auditChan.id, reports: reportsChan.id, applications: null });
+  assert.equal(stored.birthdayRoleId, bdayRole.id);
+  assert.deepEqual(stored.leveling.roleRewards, { 5: lvl5Role.id, 10: lvl10Role.id });
+  assert.equal(stored.leveling.enabled, true);
+});
+
+test('startup only prunes confirmed missing rewards that have not been replaced', async () => {
+  const db = new MemoryStorage();
+  const guild = { id: 'guild-5b', roles: { cache: new Map() } };
+  const client = { db, guilds: { cache: new Map([[guild.id, guild]]) } };
+  await updateGuildConfig(client, guild.id, { leveling: { roleRewards: { 5: 'old', 10: 'gone' } } });
+  guild.roles.fetch = async () => { throw new Error('Discord unavailable'); };
+  assert.equal((await reconcileLevelRoles(client)).errors, 1);
+  assert.deepEqual((await getLevelingConfig(client, guild.id)).roleRewards, { 5: 'old', 10: 'gone' });
+  guild.roles.fetch = async id => {
+    if (id === 'old') {
+      await commands.get('levelrewards').execute(makeInteraction(client, {
+        guild, memberPermissions: perms(P.Administrator),
+        options: { getSubcommand: () => 'set', getInteger: () => 5, getRole: () => ({ id: 'new' }) },
+      }));
+    }
+    return null;
+  };
+  assert.equal((await reconcileLevelRoles(client)).prunedRewardEntries, 1);
+  assert.deepEqual((await getLevelingConfig(client, guild.id)).roleRewards, { 5: 'new' });
 });
 
 test('5B | Welcome & Goodbye V2 cards render avatars, member counts, hints, and still skip bots', async () => {
@@ -544,6 +581,53 @@ test('5B | Polls render V2 cards with bars, preserved customIds, 20-option budge
   assert.ok(Array.isArray(legacyEdits[1].embeds) && legacyEdits[1].embeds.length === 1);
 });
 
+test('5B | a rejected V2 poll or giveaway edit cannot fall back to embeds', async () => {
+  const error = Object.assign(new Error('Invalid Form Body'), { code: 50035 });
+  const message = { id: 'm', flags: MessageFlags.IsComponentsV2, edit: mock.fn(async () => { throw error; }) };
+  const channel = { isTextBased: () => true, messages: { fetch: async () => message } };
+  const client = { db: new MemoryStorage(), channels: { fetch: async () => channel } };
+  const record = { id: 'item', guildId: 'guild-5b', channelId: 'c', messageId: 'm', endsAt: Date.now() + 60000 };
+  const poll = { ...record, question: 'Choose', options: [{ label: 'A' }, { label: 'B' }] };
+  await polls.savePoll(client, poll);
+  await assert.rejects(polls.syncPollMessage(client, poll), error);
+  const i = makeInteraction(client, { message, editReply: message.edit });
+  assert.match(await polls.votePoll(client, 'item', '0', i), /Vote saved/);
+  await client.db.set('giveaway:item', { ...record, entrants: ['user'], prize: 'Badge' });
+  await assert.rejects(endSimpleGiveaway(client, 'item'), error);
+  assert.equal(message.edit.mock.callCount(), 3);
+  for (const call of message.edit.mock.calls) assertStrictV2(call.arguments[0]);
+});
+
+test('5B | a delayed giveaway entry refresh finishes before the closing edit', async () => {
+  let signalEntry, release;
+  const entered = new Promise(resolve => { signalEntry = resolve; });
+  const pending = new Promise(resolve => { release = resolve; });
+  const edits = [];
+  const message = {
+    id: 'm', flags: MessageFlags.IsComponentsV2,
+    async edit(payload) {
+      const { controls } = assertStrictV2(payload);
+      if (controls.length) {
+        signalEntry();
+        await pending;
+      }
+      edits.push(controls.length);
+    },
+  };
+  const channel = { messages: { fetch: async () => message }, send: async () => ({ id: 'announcement' }) };
+  const client = { db: new MemoryStorage(), channels: { fetch: async () => channel } };
+  await client.db.set('giveaway:item', {
+    id: 'item', guildId: 'guild-5b', channelId: 'c', messageId: 'm', prize: 'Badge', endsAt: Date.now() + 60000,
+  });
+  const entry = gwEnter.execute(makeInteraction(client, { message, customId: 'gw_enter:item' }), client);
+  await entered;
+  const close = endSimpleGiveaway(client, 'item');
+  await new Promise(resolve => setImmediate(resolve));
+  release();
+  await Promise.all([entry, close]);
+  assert.deepEqual(edits, [1, 0]);
+});
+
 test('5B | Giveaways render V2 cards, preserve gw_enter, refresh entries, announce winners in V2, and handle legacy pre-V2 safely', async () => {
   const db = new MemoryStorage();
   const sent = [];
@@ -746,6 +830,18 @@ test('5B | /valorant, /crosshair get & list, /birthday view, and /ranklink roles
   assert.match(getV2.text, /cafe-dot/);
   assert.ok(getV2.text.includes(code));
   assert.equal(getInter.response.files[0].name, 'crosshair.png');
+  const gallery = getInter.response.components.map(c => c.toJSON()).find(c => c.type === ComponentType.MediaGallery);
+  assert.equal(gallery.items[0].media.url, 'attachment://' + getInter.response.files[0].name);
+  const retry = makeInteraction(client, {
+    options: getInter.options,
+    async editReply(payload) {
+      if (payload.files) throw Object.assign(new Error('Invalid Form Body'), { code: 50035 });
+      return payload;
+    },
+  });
+  const plain = await commands.get('crosshair').execute(retry);
+  assert.equal(assertStrictV2(plain).text, extractV2Text(getInter.response));
+  assert.doesNotMatch(JSON.stringify(plain), /attachment:\/\//);
 
   // 3. /birthday view (unset and set)
   const bdayEmpty = makeInteraction(client, {

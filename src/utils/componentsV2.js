@@ -522,8 +522,11 @@ export function buildErrorCard(title, detail, hint, { ephemeral = false } = {}) 
  * Detect Discord API errors caused by trying to edit a legacy (pre-V2) message
  * with Components V2 flags or vice versa.
  */
-export function isLegacyV2EditError(error) {
+export function isLegacyV2EditError(error, original) {
   if (!error) return false;
+  // Invalid Form Body alone does not mean the original can accept embeds.
+  if (original?.flags != null && !isLegacyV2Message(original)) return false;
+  if (original?.components?.some(c => c.type === ComponentType.Container)) return false;
   const code = Number(error.code);
   if (code === 50035 || code === 50006) return true;
   const message = String(error.message || '').toLowerCase();
