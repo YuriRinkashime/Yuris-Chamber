@@ -11,6 +11,8 @@ import {
   PANEL_TICK_MIN_GAP_MS,
   buildControlPanelButtons,
   buildControlPanelPayload,
+  fetchLatestMessage,
+  isBotMusicPanelMessage,
 } from '../src/music/controlPanel.js';
 import {
   MUSIC_SOURCE_CHOICES,
@@ -25,6 +27,7 @@ import loadInteractions from '../src/handlers/loaders/interactions.js';
 import { loadCommands } from '../src/handlers/loaders/commandLoader.js';
 import interactionCreate from '../src/events/interactionCreate.js';
 import playCommand from '../src/commands/Music/play.js';
+import stopCommand from '../src/commands/Music/stop.js';
 import searchCommand from '../src/commands/Music/search.js';
 import searchSelectHandler from '../src/interactions/selectMenus/music/search.js';
 import volumeCommand from '../src/commands/Music/volume.js';
@@ -824,4 +827,358 @@ test('v4.3.2 | sticky single-message panel edits in place when newest, deletes+r
 
   await music.shutdown();
   assert.equal(music.panels.hasAutoTick(guildId), false);
+});
+
+test('v4.3.3 | retireMessage keeps tracking Idle panel on queueEnd & /stop so next /play edits in place, or replaces when chat moved on', async (t) => {
+  const db = new MemoryStorage();
+  const guildId = '111111111111111301';
+  const vcId = '222222222222222301';
+  const tcA = makeChannel('333333333333333301');
+  const tcB = makeChannel('333333333333333302');
+
+  await updateGuildMusicConfig(db, guildId, {
+    stay247: { enabled: true, voiceChannelId: vcId, textChannelId: tcA.id },
+    defaultVolume: 65,
+  });
+
+  const healthyNode = {
+    id: 'n1',
+    connected: true,
+    info: { version: '4.2.1' },
+    sessionId: 'sess-433',
+    search: async ({ query }) => ({ loadType: 'search', tracks: [makeTrack(query)] }),
+  };
+
+  let createdPlayer;
+  const ll = Object.assign(new EventEmitter(), {
+    initiated: true,
+    useable: true,
+    players: new Map(),
+    getPlayer: (id) => ll.players.get(id) ?? null,
+    createPlayer: (opts) => {
+      const store = new Map();
+      createdPlayer = {
+        ...opts,
+        node: healthyNode,
+        voice: { endpoint: 'ep', token: 'tok', sessionId: 'sid', channelId: opts.voiceChannelId },
+        playing: false,
+        paused: false,
+        repeatMode: 'off',
+        position: 0,
+        setData: (k, v) => store.set(k, v),
+        getData: (k) => store.get(k),
+        search: healthyNode.search,
+        queue: {
+          current: null,
+          tracks: [],
+          async add(tr) {
+            if (Array.isArray(tr)) this.tracks.push(...tr);
+            else this.tracks.push(tr);
+          },
+        },
+        connect: async () => {},
+        play: async () => {
+          const next = createdPlayer.queue.tracks.shift();
+          createdPlayer.queue.current = next;
+          createdPlayer.playing = true;
+          ll.emit('trackStart', createdPlayer, next);
+        },
+        stopPlaying: async () => {
+          createdPlayer.queue.current = null;
+          createdPlayer.queue.tracks = [];
+          createdPlayer.playing = false;
+        },
+        destroy: async () => { ll.players.delete(opts.guildId); },
+      };
+      ll.players.set(opts.guildId, createdPlayer);
+      return createdPlayer;
+    },
+    nodeManager: Object.assign(new EventEmitter(), {
+      nodes: new Map([['n1', healthyNode]]),
+      leastUsedNodes: () => [healthyNode],
+      disconnectAll: async () => {},
+    }),
+  });
+
+  const guild = {
+    id: guildId,
+    channels: { cache: new Collection([[vcId, { id: vcId, members: new Collection() }], [tcA.id, tcA], [tcB.id, tcB]]) },
+  };
+  const client = {
+    db,
+    user: { id: 'bot-433' },
+    guilds: { cache: new Collection([[guildId, guild]]) },
+    channels: { cache: new Collection([[tcA.id, tcA], [tcB.id, tcB]]) },
+  };
+  const music = client.music = new MusicManager(client, {
+    nodes: [{ id: 'n1', host: 'x', authorization: 'y' }],
+    lavalinkFactory: () => ll,
+  });
+  music.lavalink = ll;
+  music.attachListeners();
+
+  const makeMember = () => ({
+    id: 'u1',
+    voice: { channelId: vcId, channel: { id: vcId, members: [{ user: { bot: false } }] } },
+    roles: { cache: new Set() },
+    permissions: { has: () => true },
+  });
+
+  const runPlay = async (query, channelId = tcA.id) => {
+    const inter = {
+      client,
+      guildId,
+      guild,
+      channelId,
+      commandName: 'play',
+      user: { id: 'u1' },
+      member: makeMember(),
+      options: { getString: (name) => (name === 'query' ? query : null) },
+      deferred: false,
+      async deferReply(opts) { this.deferred = true; this.deferFlags = opts?.flags; },
+      async editReply(p) { this.response = p; return p; },
+    };
+    await playCommand.execute(inter);
+    await flush();
+    await flush();
+    return inter;
+  };
+
+  // 1. Start playback -> posts 1 Now Playing panel and starts 15s auto-tick
+  await runPlay('First Song', tcA.id);
+  assert.equal(tcA.sentPayloads.length, 1);
+  const panelId = tcA.sentPayloads[0].id;
+  assert.equal(music.panels.hasAutoTick(guildId), true);
+
+  // 2. queueEnd retires panel to Idle, stops auto-tick, and RETAINS tracking reference
+  createdPlayer.queue.current = null;
+  createdPlayer.playing = false;
+  ll.emit('queueEnd', createdPlayer);
+  await flush();
+  await flush();
+  assert.equal(music.panels.hasAutoTick(guildId), false);
+  const retiredAfterQueueEnd = music.panels.get(guildId);
+  assert.equal(retiredAfterQueueEnd?.channelId, tcA.id);
+  assert.equal(retiredAfterQueueEnd?.messageId, panelId);
+  assert.equal(retiredAfterQueueEnd?.idle, true);
+  assert.ok(retiredAfterQueueEnd?.message);
+  assert.match(extractV2Text(tcA.messages.cache.get(panelId).lastPayload), /Music Player · Idle/);
+
+  // 3. Next /play when NO ONE chatted edits that EXACT Idle message in place (zero duplicates, zero deletes)
+  await runPlay('Second Song', tcA.id);
+  assert.equal(tcA.sentPayloads.length, 1, 'Must edit Idle panel in place when still newest');
+  assert.equal(tcA.deletedIds.length, 0);
+  assert.equal(music.panels.get(guildId)?.messageId, panelId);
+  assert.equal(music.panels.get(guildId)?.idle, undefined);
+  assert.match(extractV2Text(tcA.messages.cache.get(panelId).lastPayload), /Second Song/);
+
+  // 4. /stop (24/7 mode) retires panel to Idle, stops auto-tick, and retains tracking reference
+  const stopInter = {
+    client,
+    guildId,
+    guild,
+    channelId: tcA.id,
+    commandName: 'stop',
+    user: { id: 'u1' },
+    member: makeMember(),
+    deferred: false,
+    async deferReply(opts) { this.deferred = true; this.deferFlags = opts?.flags; },
+    async editReply(p) { this.response = p; return p; },
+  };
+  await stopCommand.execute(stopInter);
+  await flush();
+  assert.equal(music.panels.hasAutoTick(guildId), false);
+  assert.equal(music.panels.get(guildId)?.messageId, panelId);
+  assert.equal(music.panels.get(guildId)?.idle, true);
+  assert.match(extractV2Text(tcA.messages.cache.get(panelId).lastPayload), /Music Player · Idle/);
+
+  // 5. Next /play right after /stop edits that exact Idle panel in place again
+  await runPlay('Third Song', tcA.id);
+  assert.equal(tcA.sentPayloads.length, 1);
+  assert.equal(tcA.deletedIds.length, 0);
+  assert.match(extractV2Text(tcA.messages.cache.get(panelId).lastPayload), /Third Song/);
+
+  // 6. Panel becomes Idle, then another user chats -> next /play DELETES old Idle panel and posts fresh panel at bottom
+  createdPlayer.queue.current = null;
+  createdPlayer.playing = false;
+  ll.emit('queueEnd', createdPlayer);
+  await flush();
+  await flush();
+  assert.equal(music.panels.get(guildId)?.idle, true);
+
+  tcA.lastMessageId = 'user-msg-after-idle';
+  await runPlay('Fourth Song', tcA.id);
+  assert.equal(tcA.deletedIds.length, 1);
+  assert.equal(tcA.deletedIds[0], panelId);
+  assert.equal(tcA.sentPayloads.length, 2);
+  assert.equal(tcA.messages.cache.size, 1, 'Only 1 panel total should remain in channel A');
+  const secondPanelId = tcA.sentPayloads[1].id;
+  assert.equal(music.panels.get(guildId)?.messageId, secondPanelId);
+  assert.match(extractV2Text(tcA.messages.cache.get(secondPanelId).lastPayload), /Fourth Song/);
+
+  // 7. If Discord message was actually deleted (10008), retireMessage removes the dead entry from the tracker
+  const deadPanel = music.panels.get(guildId);
+  tcA.messages.cache.delete(secondPanelId);
+  await music.panels.retireMessage(client, guildId, deadPanel, { disableOnly: true, player: createdPlayer });
+  assert.equal(music.panels.get(guildId), null);
+
+  await music.shutdown();
+});
+
+test('v4.3.3 | fetchLatestMessage fixes stale VC channel.lastMessageId and adopts existing bot V2 music panel after restart', async () => {
+  const botId = 'bot-user-999';
+  const guildId = '111111111111111399';
+  const vcChatId = '333333333333333399';
+
+  // Helper to build a VC text channel mock that supports messages.fetch({ limit: 1 })
+  // AND can hold a deliberately stale channel.lastMessageId.
+  function makeVcTextChannel(id) {
+    const ordered = [];
+    const byId = new Map();
+    let seq = 0;
+    const channel = {
+      id,
+      lastMessageId: null,
+      sentPayloads: [],
+      deletedIds: [],
+      editedIds: [],
+      pushExternalMessage(msg) {
+        ordered.push(msg);
+        byId.set(msg.id, msg);
+        return msg;
+      },
+      async send(payload) {
+        const msgId = `${id}-bot-${++seq}`;
+        const msg = {
+          id: msgId,
+          author: { id: botId },
+          flags: payload.flags ?? MessageFlags.IsComponentsV2,
+          components: payload.components ?? [],
+          lastPayload: payload,
+          edits: [],
+          async edit(editPayload) {
+            this.lastPayload = editPayload;
+            this.components = editPayload.components ?? this.components;
+            this.edits.push(editPayload);
+            channel.editedIds.push(msgId);
+            return this;
+          },
+          async delete() {
+            channel.deletedIds.push(msgId);
+            byId.delete(msgId);
+            const idx = ordered.findIndex((m) => m.id === msgId);
+            if (idx >= 0) ordered.splice(idx, 1);
+          },
+        };
+        ordered.push(msg);
+        byId.set(msgId, msg);
+        channel.lastMessageId = msgId;
+        channel.sentPayloads.push({ id: msgId, payload });
+        return msg;
+      },
+      messages: {
+        cache: byId,
+        async fetch(arg) {
+          if (arg && typeof arg === 'object' && arg.limit === 1) {
+            const col = new Collection();
+            const newest = ordered[ordered.length - 1];
+            if (newest) col.set(newest.id, newest);
+            return col;
+          }
+          const found = byId.get(arg);
+          if (!found) {
+            const err = new Error('Unknown Message');
+            err.code = 10008;
+            throw err;
+          }
+          return found;
+        },
+      },
+    };
+    return channel;
+  }
+
+  const vcChat = makeVcTextChannel(vcChatId);
+  const client = {
+    user: { id: botId },
+    channels: { cache: new Collection([[vcChatId, vcChat]]) },
+  };
+  const player = {
+    guildId,
+    textChannelId: vcChatId,
+    volume: 60,
+    repeatMode: 'off',
+    paused: false,
+    position: 0,
+    queue: { current: makeTrack('Track Alpha'), tracks: [] },
+  };
+
+  // 1. Stale channel.lastMessageId still points to the bot's panel, but messages.fetch({ limit: 1 })
+  //    returns a newer user chat message -> tracker deletes old panel and posts a fresh one at the bottom.
+  const tracker = new ControlPanelTracker();
+  const firstPanel = await tracker.sendOrReplace(client, player);
+  assert.equal(vcChat.sentPayloads.length, 1);
+  assert.equal(vcChat.lastMessageId, firstPanel.id);
+
+  // User sends a message in VC text chat, but Discord leaves channel.lastMessageId stale on firstPanel.id!
+  vcChat.pushExternalMessage({
+    id: 'user-vc-chat-1',
+    author: { id: 'human-1' },
+    flags: 0,
+    content: 'hey nice song',
+    components: [],
+  });
+  assert.equal(vcChat.lastMessageId, firstPanel.id, 'channel.lastMessageId is intentionally stale');
+
+  const latestCheck = await fetchLatestMessage(vcChat);
+  assert.equal(latestCheck.id, 'user-vc-chat-1');
+
+  player.queue.current = makeTrack('Track Beta');
+  const secondPanel = await tracker.sendOrReplace(client, player);
+  assert.notEqual(secondPanel.id, firstPanel.id);
+  assert.deepEqual(vcChat.deletedIds, [firstPanel.id], 'Old panel must be deleted when fetch({ limit: 1 }) sees newer user chat');
+  assert.equal(vcChat.sentPayloads.length, 2);
+
+  // 2. Post-restart adoption: brand-new ControlPanelTracker (empty map) with stale channel.lastMessageId=null
+  //    fetches latest message -> sees our bot's V2 music panel -> adopts and edits it in place (no duplicate!).
+  await tracker.retirePanel(client, guildId, { disableOnly: true, player });
+  assert.match(extractV2Text(secondPanel.lastPayload), /Music Player · Idle/);
+
+  vcChat.lastMessageId = null; // stale/missing after restart
+  const postRestartTracker = new ControlPanelTracker();
+  assert.equal(postRestartTracker.get(guildId), null);
+  assert.equal(isBotMusicPanelMessage(secondPanel, botId), true);
+
+  player.queue.current = makeTrack('Track Gamma');
+  const adopted = await postRestartTracker.sendOrReplace(client, player);
+  assert.equal(adopted.id, secondPanel.id, 'Post-restart tracker must adopt and edit the bot V2 music panel in place');
+  assert.equal(vcChat.sentPayloads.length, 2, 'Must NOT post a duplicate panel underneath the existing bot panel');
+  assert.equal(postRestartTracker.get(guildId)?.messageId, secondPanel.id);
+  assert.match(extractV2Text(secondPanel.lastPayload), /Track Gamma/);
+
+  // 3. Do NOT adopt messages from another bot/user or non-music-panel bot messages
+  const otherBotPanel = { ...secondPanel, id: 'other-bot-panel', author: { id: 'another-bot' } };
+  assert.equal(isBotMusicPanelMessage(otherBotPanel, botId), false);
+  const nonPanelBotMsg = {
+    id: 'bot-notice-1',
+    author: { id: botId },
+    flags: MessageFlags.IsComponentsV2,
+    components: [],
+    edit: async () => {},
+  };
+  assert.equal(isBotMusicPanelMessage(nonPanelBotMsg, botId), false);
+
+  // 4. fetchLatestMessage falls back safely to channel.lastMessageId when fetch fails with 50013 Missing Permissions
+  const deniedChannel = {
+    id: 'denied-ch',
+    lastMessageId: 'fallback-msg-id',
+    messages: {
+      async fetch() {
+        const err = new Error('Missing Permissions');
+        err.code = 50013;
+        throw err;
+      },
+    },
+  };
+  assert.deepEqual(await fetchLatestMessage(deniedChannel), { id: 'fallback-msg-id', message: null });
 });

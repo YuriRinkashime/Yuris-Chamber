@@ -1768,6 +1768,7 @@ export class MusicManager {
     await Promise.allSettled(
       players.map(async (player) => {
         await this.panels.retirePanel(this.client, player.guildId, { disableOnly: true });
+        this.panels.delete(player.guildId);
         if (player.voiceChannelId) {
           await clearVoiceChannelStatus(this.client, player.voiceChannelId);
         }
