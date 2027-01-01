@@ -8,14 +8,20 @@ import {
 } from '../../../music/controlPanel.js';
 import { checkMusicCommandAccess, getNextRepeatMode, musicError } from '../../../music/helpers.js';
 import { FETCH_FAILED_MESSAGE, NO_LYRICS_MESSAGE, fetchLyrics } from '../../../music/lyricsService.js';
-import { updateGuildMusicConfig } from '../../../music/musicState.js';
+import {
+  DEFAULT_VOLUME,
+  clampVolume,
+  updateGuildMusicConfig,
+} from '../../../music/musicState.js';
+
+const VOLUME_STEP = 10;
 
 function ephemeralError(interaction, content) {
   const payload = musicError(content);
   return interaction.deferred ? interaction.followUp(payload).catch(() => {}) : interaction.reply(payload);
 }
 
-function makeControlButton(name, action, { requireTrack = true, handler }) {
+function makeControlButton(name, action, { requireTrack = true, requireDj = true, handler }) {
   return {
     name,
     async execute(interaction) {
@@ -26,7 +32,7 @@ function makeControlButton(name, action, { requireTrack = true, handler }) {
           requirePlayer: true,
           requireTrack,
           requireVoiceChannel: true,
-          requireDj: true,
+          requireDj,
           deferUpdate: true,
         });
         if (!check.ok) return ephemeralError(interaction, check.reason);
@@ -41,6 +47,26 @@ function makeControlButton(name, action, { requireTrack = true, handler }) {
       }
     },
   };
+}
+
+function makeVolumeButton(name, action, delta) {
+  return makeControlButton(name, action, {
+    requireTrack: false,
+    requireDj: false,
+    async handler(interaction, { music, player, guildMusicConfig }) {
+      const currentVol = Number.isFinite(Number(player.volume))
+        ? Number(player.volume)
+        : (guildMusicConfig?.defaultVolume ?? DEFAULT_VOLUME);
+      const nextVol = clampVolume(currentVol + delta);
+      await player.setVolume(nextVol);
+      if (player.volume !== nextVol) player.volume = nextVol;
+      const updatedConfig = interaction.client?.db
+        ? await updateGuildMusicConfig(interaction.client.db, interaction.guildId, { defaultVolume: nextVol })
+        : { ...(guildMusicConfig || {}), defaultVolume: nextVol };
+      await music.panels.refresh(interaction.client, player, updatedConfig);
+      return null;
+    },
+  });
 }
 
 export default [
@@ -60,12 +86,17 @@ export default [
   makeControlButton(MUSIC_BUTTON_IDS.TOGGLE, 'toggle', {
     requireTrack: true,
     async handler(interaction, { music, player, guildMusicConfig }) {
-      if (player.paused) {
+      const wasPaused = Boolean(player.paused);
+      if (wasPaused) {
         await player.resume();
       } else {
         await player.pause();
+        music.panels.stopAutoTick?.(interaction.guildId);
       }
       await music.panels.refresh(interaction.client, player, guildMusicConfig);
+      if (wasPaused) {
+        music.panels.startAutoTick?.(interaction.client, player, guildMusicConfig);
+      }
       return null;
     },
   }),
@@ -214,4 +245,7 @@ export default [
       return interaction.reply({ components, flags, allowedMentions });
     },
   },
+
+  makeVolumeButton(MUSIC_BUTTON_IDS.VOL_DOWN, 'vol_down', -VOLUME_STEP),
+  makeVolumeButton(MUSIC_BUTTON_IDS.VOL_UP, 'vol_up', VOLUME_STEP),
 ];

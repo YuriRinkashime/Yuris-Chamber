@@ -29,6 +29,7 @@ export default {
 
     await player.resume();
     await music.panels.refresh(interaction.client, player, guildMusicConfig);
+    music.panels.startAutoTick?.(interaction.client, player, guildMusicConfig);
     return interaction.editReply({ content: 'Playback resumed.' });
   },
 };

@@ -28,6 +28,7 @@ export default {
     }
 
     await player.pause();
+    music.panels.stopAutoTick?.(interaction.guildId);
     await music.panels.refresh(interaction.client, player, guildMusicConfig);
     return interaction.editReply({ content: 'Playback paused.' });
   },

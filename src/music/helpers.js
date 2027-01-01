@@ -62,7 +62,7 @@ export async function prepareMusicCommand(interaction) {
     return false;
   }
   const name = interaction.commandName;
-  const privateReply = ['pause', 'resume', 'dj', '247', 'reconnect', 'search'].includes(name)
+  const privateReply = ['play', 'pause', 'resume', 'dj', '247', 'reconnect', 'search', 'nowplaying'].includes(name)
     || (name === 'playlist' && interaction.options.getSubcommand() !== 'load');
   await interaction.deferReply(privateReply ? { flags: MessageFlags.Ephemeral } : {});
   return true;

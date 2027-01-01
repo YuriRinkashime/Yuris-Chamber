@@ -4,10 +4,17 @@ import { prepareMusicCommand, checkQueueAccess, searchNode } from '../../music/h
 import { buildErrorCard, truncateText } from '../../utils/componentsV2.js';
 import { ExpiringMap } from '../../utils/expiringMap.js';
 import { formatTrackDuration } from '../../music/controlPanel.js';
+import {
+  MUSIC_SEARCH_SOURCES,
+  MUSIC_SOURCE_CHOICES,
+  describeUrlSource,
+  parseHttpUrl,
+} from '../../music/musicManager.js';
 import { logger } from '../../utils/logger.js';
 
 const suggestions = new ExpiringMap(256);
 const pending = new ExpiringMap(256);
+const TRACKING_QUERY_PARAMS = ['si', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'feature', 'pp'];
 
 function trackChoice({ info }) {
   const title = String(info?.title || 'Unknown').slice(0, 65);
@@ -16,6 +23,36 @@ function trackChoice({ info }) {
     name: author ? `${title} - ${author}` : title,
     value: info?.uri && info.uri.length <= 100 ? info.uri : `${title} ${author}`.trim(),
   };
+}
+
+function buildUrlAutocompleteChoice(rawUrl) {
+  const parsed = parseHttpUrl(rawUrl);
+  if (!parsed) return [];
+  let value = rawUrl;
+  if (value.length > 100) {
+    const cleaned = new URL(parsed.toString());
+    for (const param of TRACKING_QUERY_PARAMS) cleaned.searchParams.delete(param);
+    const candidate = cleaned.toString();
+    if (candidate.length > 100) return [];
+    value = candidate;
+  }
+  return [{
+    name: truncateText(`🔗 ${value}`, 100, value.slice(0, 100)),
+    value,
+  }];
+}
+
+function resolveSourceOption(options) {
+  const raw = options?.getString?.('source');
+  return raw && Object.hasOwn(MUSIC_SEARCH_SOURCES, raw) ? raw : 'auto';
+}
+
+function formatFallbackNote(fallbackUsed) {
+  if (fallbackUsed === 'scsearch') return ' *(via SoundCloud fallback)*';
+  if (fallbackUsed === 'ytmsearch') return ' *(via YouTube Music fallback)*';
+  if (fallbackUsed === 'ytsearch') return ' *(via YouTube fallback)*';
+  if (fallbackUsed === 'spotify_oembed') return ' *(via Spotify track lookup)*';
+  return '';
 }
 
 export default {
@@ -29,13 +66,21 @@ export default {
       .setDescription('Song name or URL (YouTube, Spotify, SoundCloud, Apple Music, Deezer)')
       .setRequired(true)
       .setMaxLength(300)
-      .setAutocomplete(true)),
+      .setAutocomplete(true))
+    .addStringOption((option) => option
+      .setName('source')
+      .setDescription('Preferred search source (optional; ignored for direct links)')
+      .setRequired(false)
+      .addChoices(...MUSIC_SOURCE_CHOICES)),
 
   async autocomplete(i, client = i.client) {
     const query = i.options.getFocused().trim();
     const key = `${i.guildId}:${i.user?.id}`;
     pending.delete(key);
     const deadline = Math.min(Date.now(), i.createdTimestamp ?? Date.now()) + 2150;
+    if (parseHttpUrl(query)) {
+      return buildUrlAutocompleteChoice(query);
+    }
     if (query.length < 3 || /^https?:\/\//i.test(query) || deadline <= Date.now() + 100) return [];
     let timer;
     try {
@@ -43,19 +88,21 @@ export default {
       if (!music?.useable) return [];
       const node = searchNode(music, i.guildId);
       if (!node) return [];
-      const cached = suggestions.get(query);
+      const source = resolveSourceOption(i.options);
+      const cacheKey = `${source}:${query}`;
+      const cached = suggestions.get(cacheKey);
       if (cached?.node === node) return cached.choices;
       const request = { expiresAt: deadline };
       pending.set(key, request);
       await delay(90);
       if (pending.get(key) !== request || !music.useable) return [];
       const result = await Promise.race([
-        music.searchWithFallback(node, query, i.user, { deadline }),
+        music.searchWithFallback(node, query, i.user, { deadline, source }),
         new Promise(resolve => { timer = setTimeout(resolve, deadline - Date.now()); }),
       ]);
       if (pending.get(key) !== request || !result?.tracks?.length) return [];
       const choices = result.tracks.slice(0, 8).map(trackChoice);
-      suggestions.set(query, { node, choices, expiresAt: Date.now() + 15_000 });
+      suggestions.set(cacheKey, { node, choices, expiresAt: Date.now() + 15_000 });
       return choices;
     } catch {
       return [];
@@ -71,6 +118,7 @@ export default {
 
     const { music, guildMusicConfig } = check;
     const query = String(interaction.options.getString('query', true) || '').trim();
+    const source = resolveSourceOption(interaction.options);
     if (!query) {
       return interaction.editReply(
         buildErrorCard('No playable tracks', 'No tracks found for "".', 'Provide a song title, artist, or direct link.'),
@@ -110,7 +158,7 @@ export default {
 
     let result;
     try {
-      result = await music.searchWithFallback(searchTarget, query, interaction.user);
+      result = await music.searchWithFallback(searchTarget, query, interaction.user, { source });
     } catch (error) {
       logger.warn(`/play search failed in guild ${interaction.guildId} for "${truncateText(query, 80)}": ${error?.message}`);
       result = { loadType: 'error', tracks: [], exception: { message: error?.message || 'Search failed.' } };
@@ -124,6 +172,16 @@ export default {
       const activePlayer = existingPlayer ?? preCreatedPlayer;
       if (activePlayer && !activePlayer.queue?.current && !guildMusicConfig?.stay247?.enabled) {
         music.scheduleIdleDisconnect?.(activePlayer.guildId);
+      }
+      if (result?.unsupportedSource) {
+        const sourceLabel = result.sourceLabel || describeUrlSource(query);
+        return interaction.editReply(
+          buildErrorCard(
+            'Unsupported link source',
+            `The current audio node doesn't support **${sourceLabel}** links (or this link could not be loaded).`,
+            'Try searching by song title and artist, or choose another source option.',
+          ),
+        );
       }
       const safeQuery = truncateText(query, 80, 'your query');
       if (result?.loadType === 'error') {
@@ -175,9 +233,16 @@ export default {
       const wasIdle = await music.enqueue(player, track, guildMusicConfig);
 
       const duration = track.info?.isStream ? 'LIVE' : formatTrackDuration(track.info?.duration);
-      const fallbackNote = result.fallbackUsed === 'scsearch' ? ' *(via SoundCloud fallback)*' : '';
+      const fallbackNote = formatFallbackNote(result.fallbackUsed);
+      const safeTitle = String(track.info?.title || 'Track').slice(0, 120);
+      if (wasIdle) {
+        return interaction.editReply({
+          content: `Now Playing **${safeTitle}** \`[${duration}]\`${fallbackNote}`,
+        });
+      }
+      const queuePos = Math.max(1, player.queue?.tracks?.length ?? 1);
       return interaction.editReply({
-        content: `${wasIdle ? 'Playing' : 'Queued'} **${String(track.info?.title || 'Track').slice(0, 120)}** \`[${duration}]\`${fallbackNote}`,
+        content: `Added **${safeTitle}** to queue (#${queuePos}) \`[${duration}]\`${fallbackNote}`,
       });
     } catch (error) {
       logger.warn(`/play enqueue failed in guild ${interaction.guildId}: ${error?.message}`);

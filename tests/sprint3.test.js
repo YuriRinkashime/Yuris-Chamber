@@ -477,7 +477,7 @@ test('djGuard enforces owner, ManageGuild, DJ role, alone in VC, track requester
       member: makeMember({ id: '101', roles: [djRoleId] }),
       player: activePlayer,
       guildMusicConfig,
-      action: 'volume',
+      action: 'loop',
     }).by,
     'dj_role',
   );
@@ -824,7 +824,7 @@ test('Filter presets, lyricsService cleaning/timeout/size-limit, control panel l
   assert.ok(panelPayload.flags & MessageFlags.IsComponentsV2);
   validateMusicComponents(panelPayload.components);
   const allButtons = extractV2InteractiveComponents(panelPayload);
-  assert.equal(allButtons.length, 9);
+  assert.equal(allButtons.length, 11);
   for (const btn of allButtons) {
     assert.ok(btn.custom_id.length > 0 && btn.custom_id.length <= 100);
     assert.ok(btn.label.length > 0 && btn.label.length <= 45);
@@ -841,6 +841,8 @@ test('Filter presets, lyricsService cleaning/timeout/size-limit, control panel l
       MUSIC_BUTTON_IDS.AUTOPLAY,
       MUSIC_BUTTON_IDS.LYRICS,
       MUSIC_BUTTON_IDS.QUEUE,
+      MUSIC_BUTTON_IDS.VOL_DOWN,
+      MUSIC_BUTTON_IDS.VOL_UP,
     ],
   );
 
@@ -996,7 +998,7 @@ test('interactionCreate dispatches /play autocomplete once on success, error, ti
   assert.equal(expired.mock.callCount(), 1);
 });
 
-test('all 19 slash commands and nine actual panel IDs return one private response without Lavalink', async () => {
+test('all 19 slash commands and eleven actual panel IDs return one private response without Lavalink', async () => {
   const client = { buttons: new Map(), selectMenus: new Map(), modals: new Map() };
   await loadCommands(client);
   await loadInteractions(client);

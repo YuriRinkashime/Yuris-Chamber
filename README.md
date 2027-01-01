@@ -1,4 +1,4 @@
-# Yuri's Chamber (`v4.3.1`)
+# Yuri's Chamber (`v4.3.2`)
 
 Modular Discord bot built for **VALORANT** communities (originally tailored for **BANORANT PH**), combining live Riot/VALORANT tooling, resilient Lavalink v4 music playback, temporary squad voice rooms, moderation with private audit views, leveling, verification, and server administration.
 
@@ -25,11 +25,11 @@ Discord hides restricted commands from regular members by default. The bot check
 - **Only users listed in `OWNER_IDS`** can run `/owner`, `/status`, `/botstatus` and `/synclevels`. Discord may show these commands to other administrators, who receive a private denial.
 
 ### Music & 24/7 Lavalink v4 (19)
-Multi-node Lavalink failover with DAVE E2EE readiness diagnostics, YouTube → SoundCloud search fallback, Components V2 live control panel & queue views, DJ permission guard, LRCLIB lyrics with YouTube live/session title normalization, personal saved playlists (up to 10 playlists × 100 tracks), audio filter presets, interactive `/search` track picker, `/play` autocomplete, and persistent 24/7 voice restore.
+Multi-node Lavalink failover with DAVE E2EE readiness diagnostics, multi-source search (`auto`, YouTube, YouTube Music, SoundCloud, Spotify, Apple Music, Deezer) and direct link playback with bounded Spotify `oEmbed` fallback, sticky single-message Components V2 Now Playing panel with inline `Vol -` / `Vol +` controls and a 15-second live progress bar auto-tick, DJ permission guard, LRCLIB lyrics with YouTube live/session title normalization, personal saved playlists (up to 10 playlists × 100 tracks), audio filter presets, interactive `/search` track picker, `/play` autocomplete, and persistent 24/7 voice restore.
 
 - `/play`, `/search`, `/pause`, `/resume`, `/skip`, `/stop`, `/queue`, `/nowplaying`, `/seek`, `/volume`, `/loop`, `/shuffle`, `/autoplay`, `/filter`, `/lyrics`, `/247`, `/dj`, `/playlist`, `/reconnect`
 
-Join the bot’s voice channel to use `/play` without DJ privileges, even when other listeners are present. By default, Music commands work in voice and stage text chats regardless of the command or category routes in `/channelrules`. Playback controls keep their DJ and requester checks.
+Join the bot’s voice channel to use `/play`, `/volume`, or inline `Vol -` / `Vol +` (capped `0–100`) without DJ privileges, even when other listeners are present. `/play` acknowledges ephemerally so the sticky Now Playing V2 panel remains the only public music card in the channel. By default, Music commands work in voice and stage text chats regardless of the command or category routes in `/channelrules`. Playback controls keep their DJ and requester checks.
 
 After a node restart, 24/7 players request fresh Discord voice credentials. Idle players also refresh stale sessions before playback. In the same voice channel, anyone can use `/reconnect` while idle. During playback, a DJ or server manager can reconnect and preserve the queue, playback position for seekable tracks, pause state and 24/7 setting.
 

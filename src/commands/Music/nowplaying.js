@@ -23,7 +23,23 @@ export default {
       return interaction.editReply({ content: check.reason });
     }
 
-    const payload = buildNowPlayingPayload(check.player, check.guildMusicConfig);
+    const { music, player, guildMusicConfig } = check;
+    if (interaction.channelId) {
+      player.textChannelId = interaction.channelId;
+    }
+
+    const panelMessage = music.panels?.sendOrReplace
+      ? await music.panels.sendOrReplace(interaction.client, player, guildMusicConfig, { channelId: interaction.channelId })
+      : null;
+
+    if (panelMessage) {
+      if (!player.paused && !player.queue?.current?.info?.isStream && !music.panels.hasAutoTick?.(interaction.guildId)) {
+        music.panels.startAutoTick?.(interaction.client, player, guildMusicConfig);
+      }
+      return interaction.editReply({ content: 'Now Playing panel updated.' });
+    }
+
+    const payload = buildNowPlayingPayload(player, guildMusicConfig, { edit: true });
     return interaction.editReply(payload);
   },
 };
